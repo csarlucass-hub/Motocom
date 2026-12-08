@@ -66,13 +66,16 @@ class IntercomService : Service() {
         private const val PROTOCOL_VERSION = 1
         private const val TYPE_AUDIO = 1
         private const val TYPE_KEEPALIVE = 2
-        private const val MAX_QUEUE = 8          // ~160 ms: acima disso descarta para não acumular atraso
+        private const val TYPE_PING = 3          // mede o tempo de ida e volta pelo Bluetooth
+        private const val TYPE_PONG = 4
+        private const val MAX_QUEUE = 3          // ~60 ms: acima disso descarta para não acumular atraso
+        private const val MAX_RTT_MS = 250       // se o Bluetooth atrasar mais que isso, para de empilhar áudio
         private const val GATE_HANG_FRAMES = 30  // mantém aberto ~600 ms depois que você para de falar
         private const val CHANNEL_ID = "intercom"
 
         // Estado lido pela tela (MainActivity)
         /** Número da versão: aparece no topo do app. */
-        const val VERSION = "1.5"
+        const val VERSION = "1.6"
 
         @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
@@ -107,6 +110,15 @@ class IntercomService : Service() {
         @Volatile var micSource = "-"
             private set
         @Volatile var receivedFrames = 0L
+            private set
+        /** Tempo de ida e volta pelo Bluetooth (ms). */
+        @Volatile var rttMs = 0
+            private set
+        /** Áudio esperando para tocar neste celular (ms). */
+        @Volatile var playbackDelayMs = 0
+            private set
+        /** Blocos descartados para recuperar o atraso. */
+        @Volatile var droppedFrames = 0L
             private set
     }
 
@@ -299,6 +311,9 @@ class IntercomService : Service() {
         )
         beep(true)
 
+        rttMs = 0
+        playbackDelayMs = 0
+        droppedFrames = 0
         val active = AtomicBoolean(true)
         val queue = ArrayBlockingQueue<ShortArray>(MAX_QUEUE + 4)
         val mic = thread(name = "microfone") { micLoop(out, myRate, active) }
@@ -323,10 +338,23 @@ class IntercomService : Service() {
                 val len = inp.readUnsignedShort()
                 val buf = ByteArray(len)
                 inp.readFully(buf)
-                if (type == TYPE_AUDIO) {
-                    val pcm = ShortArray(len) { MuLaw.decode(buf[it]) }
-                    while (queue.size >= MAX_QUEUE) queue.poll()
-                    queue.offer(pcm)
+                when (type) {
+                    TYPE_AUDIO -> {
+                        val pcm = ShortArray(len) { MuLaw.decode(buf[it]) }
+                        while (queue.size >= MAX_QUEUE) { queue.poll(); droppedFrames++ }
+                        queue.offer(pcm)
+                    }
+                    TYPE_PING -> synchronized(out) {
+                        // devolve na hora o mesmo carimbo de tempo
+                        out.writeByte(TYPE_PONG)
+                        out.writeShort(len)
+                        out.write(buf)
+                        out.flush()
+                    }
+                    TYPE_PONG -> if (len == 8) {
+                        val sentAt = java.nio.ByteBuffer.wrap(buf).long
+                        rttMs = (System.currentTimeMillis() - sentAt).toInt().coerceAtLeast(0)
+                    }
                 }
                 // TYPE_KEEPALIVE: só prova que a conexão está viva
             }
@@ -394,6 +422,22 @@ class IntercomService : Service() {
                 out.writeShort(n)
                 out.write(enc, 0, n)
                 out.flush()
+            }
+        }
+
+        var lastPing = 0L
+        fun sendPingIfNeeded() {
+            val now = System.currentTimeMillis()
+            if (now - lastPing >= 500) {
+                lastPing = now
+                val ts = java.nio.ByteBuffer.allocate(8).putLong(now).array()
+                synchronized(out) {
+                    out.writeByte(TYPE_PING)
+                    out.writeShort(8)
+                    out.write(ts)
+                    out.flush()
+                }
+                lastSent = now
             }
         }
 
@@ -470,7 +514,13 @@ class IntercomService : Service() {
                 val open = testing || (!micMuted && (loud || hang > 0))
                 transmitting = open
 
-                if (open) {
+                sendPingIfNeeded()
+                // Se o Bluetooth está engasgado (ida e volta alta), não empilha mais áudio:
+                // descarta este bloco para o atraso não crescer.
+                val congested = rttMs > MAX_RTT_MS
+                if (open && congested) {
+                    droppedFrames++
+                } else if (open) {
                     // manda os 20 ms anteriores para não cortar o começo da palavra
                     if (!wasOpen && hasPrevious) send(previous, frame)
                     send(pcm, n)
@@ -514,18 +564,30 @@ class IntercomService : Service() {
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
                     .build()
             )
-            .setBufferSizeInBytes(max(minBuf, frame * 2 * 4))
+            .setBufferSizeInBytes(max(minBuf, frame * 2 * 3))
             .setTransferMode(AudioTrack.MODE_STREAM)
+            .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
         val eq = Equalizer(rate)
+        var written = 0L
+        val maxPending = frame * 4 // no máximo ~80 ms esperando no alto-falante
         try {
             track.play()
             while (running && active.get()) {
                 val f = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                receivedFrames++
+                val played = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
+                val pending = (written - played).coerceAtLeast(0)
+                playbackDelayMs = ((pending + queue.size * frame) * 1000 / rate).toInt()
+                if (pending > maxPending) {
+                    // acumulou som demais: pula este bloco para alcançar o tempo real
+                    droppedFrames++
+                    continue
+                }
                 eq.update(eqBass, eqMid, eqTreble, eqVolume, eqVersion)
                 eq.process(f)
-                receivedFrames++
                 track.write(f, 0, f.size)
+                written += f.size
             }
         } catch (_: Exception) {
         } finally {

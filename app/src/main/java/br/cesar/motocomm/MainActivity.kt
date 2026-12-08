@@ -260,7 +260,9 @@ class MainActivity : Activity() {
         } + "   [voz ${IntercomService.micLevel} / filtro ${IntercomService.gateThreshold}]" +
             if (IntercomService.connected) {
                 "\nMic: ${IntercomService.micSource}  ·  " +
-                    if (receiving) "🔊 Recebendo voz do outro" else "Sem som chegando do outro"
+                    (if (receiving) "🔊 Recebendo voz do outro" else "Sem som chegando do outro") +
+                    "\n⏱ Atraso estimado: ~${IntercomService.rttMs / 2 + IntercomService.playbackDelayMs + 60} ms" +
+                    "  (BT ida+volta ${IntercomService.rttMs} ms · descartes ${IntercomService.droppedFrames})"
             } else ""
         muteButton.text = if (IntercomService.micMuted) "TIRAR DO MUDO" else "MUDO"
     }
