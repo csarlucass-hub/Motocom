@@ -72,7 +72,7 @@ class IntercomService : Service() {
 
         // Estado lido pela tela (MainActivity)
         /** Número da versão: aparece no topo do app. */
-        const val VERSION = "1.4"
+        const val VERSION = "1.5"
 
         @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
@@ -91,6 +91,23 @@ class IntercomService : Service() {
         @Volatile var economyMode = false
         /** Quantos blocos de 20 ms de bipe de teste ainda faltam mandar. */
         @Volatile var testToneFrames = 0
+
+        // Equalizador (valores em dB) — aplicado no som que você ESCUTA
+        @Volatile var eqBass = 0
+        @Volatile var eqMid = 0
+        @Volatile var eqTreble = 0
+        @Volatile var eqVolume = 0
+        @Volatile var eqVersion = 0
+        /** Ganho aplicado no seu microfone antes de transmitir (1.0 = normal). */
+        @Volatile var micGain = 1.0
+        /** Microfone sempre aberto (ignora o filtro de vento). */
+        @Volatile var alwaysOpen = false
+
+        // Diagnóstico
+        @Volatile var micSource = "-"
+            private set
+        @Volatile var receivedFrames = 0L
+            private set
     }
 
     private lateinit var audioManager: AudioManager
@@ -322,21 +339,43 @@ class IntercomService : Service() {
         }
     }
 
-    /** Microfone do fone → filtro de voz → compressão → Bluetooth. */
+    /** Microfone do fone → ganho → filtro de voz → compressão → Bluetooth. */
+    private fun openRecorder(source: Int, rate: Int, frame: Int): Pair<AudioRecord, List<android.media.audiofx.AudioEffect>>? {
+        return try {
+            val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+            val rec = AudioRecord(
+                source, rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+                max(minBuf, frame * 2 * 4)
+            )
+            if (rec.state != AudioRecord.STATE_INITIALIZED) {
+                rec.release()
+                return null
+            }
+            val effects = if (source == MediaRecorder.AudioSource.VOICE_COMMUNICATION) listOfNotNull(
+                if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId) else null,
+                if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId) else null,
+                if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.audioSessionId) else null
+            ) else emptyList()
+            effects.forEach { try { it.enabled = true } catch (_: Exception) {} }
+            rec.startRecording()
+            Pair(rec, effects)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
     private fun micLoop(out: DataOutputStream, rate: Int, active: AtomicBoolean) {
         val frame = rate / 50 // 20 ms
-        val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
-        val rec = AudioRecord(
-            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
-            rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
-            max(minBuf, frame * 2 * 4)
+        // Se o microfone "de chamada" entregar só silêncio (acontece em alguns Samsung/Xiaomi),
+        // troca automaticamente para as outras fontes.
+        val sources = listOf(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION to "chamada",
+            MediaRecorder.AudioSource.MIC to "normal",
+            MediaRecorder.AudioSource.VOICE_RECOGNITION to "voz"
         )
-        val effects = listOfNotNull(
-            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId) else null,
-            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId) else null,
-            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.audioSessionId) else null
-        )
-        effects.forEach { try { it.enabled = true } catch (_: Exception) {} }
+        var sourceIndex = 0
+        var opened = openRecorder(sources[0].first, rate, frame)
+        micSource = sources[0].second
 
         val pcm = ShortArray(frame)
         val previous = ShortArray(frame)
@@ -346,6 +385,7 @@ class IntercomService : Service() {
         var wasOpen = false
         var lastSent = System.currentTimeMillis()
         var phase = 0.0
+        var silentFrames = 0
 
         fun send(samples: ShortArray, n: Int) {
             for (i in 0 until n) enc[i] = MuLaw.encode(samples[i])
@@ -357,11 +397,58 @@ class IntercomService : Service() {
             }
         }
 
+        fun sendKeepAliveIfNeeded() {
+            if (System.currentTimeMillis() - lastSent > 1000) {
+                synchronized(out) {
+                    out.writeByte(TYPE_KEEPALIVE)
+                    out.writeShort(0)
+                    out.flush()
+                }
+                lastSent = System.currentTimeMillis()
+            }
+        }
+
+        fun switchSource(): Boolean {
+            opened?.let { (r, fx) ->
+                try { r.stop() } catch (_: Exception) {}
+                fx.forEach { it.release() }
+                r.release()
+            }
+            opened = null
+            while (opened == null && sourceIndex < sources.size - 1) {
+                sourceIndex++
+                opened = openRecorder(sources[sourceIndex].first, rate, frame)
+                micSource = sources[sourceIndex].second
+            }
+            silentFrames = 0
+            return opened != null
+        }
+
         try {
-            rec.startRecording()
+            if (opened == null && !switchSource()) {
+                micSource = "ERRO: microfone indisponível"
+            }
             while (running && active.get()) {
-                val n = rec.read(pcm, 0, frame)
+                val rec = opened?.first
+                val n = if (rec != null) rec.read(pcm, 0, frame) else {
+                    // sem microfone: ainda deixa o bipe de teste funcionar
+                    sleep(20); pcm.fill(0); frame
+                }
                 if (n <= 0) continue
+
+                // Detecta microfone mudo (amostras todas ~zero por 2 segundos)
+                var peak = 0
+                for (i in 0 until n) { val a = kotlin.math.abs(pcm[i].toInt()); if (a > peak) peak = a }
+                if (rec != null && !micMuted) {
+                    if (peak < 4) silentFrames++ else silentFrames = 0
+                    if (silentFrames > 100 && sourceIndex < sources.size - 1) switchSource()
+                }
+
+                // Ganho do microfone (ajustável no equalizador)
+                val g = micGain
+                if (g != 1.0) {
+                    for (i in 0 until n) pcm[i] = (pcm[i] * g).coerceIn(-32767.0, 32767.0).toInt().toShort()
+                }
 
                 // Bipe de teste: troca o som do microfone por um tom de 880 Hz
                 val testing = testToneFrames > 0
@@ -378,7 +465,7 @@ class IntercomService : Service() {
                 val rms = sqrt(sum / n).toInt()
                 micLevel = rms
 
-                val loud = testing || (!micMuted && rms >= gateThreshold)
+                val loud = testing || (!micMuted && (alwaysOpen || rms >= gateThreshold))
                 if (loud) hang = GATE_HANG_FRAMES else if (hang > 0) hang--
                 val open = testing || (!micMuted && (loud || hang > 0))
                 transmitting = open
@@ -391,14 +478,7 @@ class IntercomService : Service() {
                 } else {
                     System.arraycopy(pcm, 0, previous, 0, frame)
                     hasPrevious = n == frame
-                    if (System.currentTimeMillis() - lastSent > 1000) {
-                        synchronized(out) {
-                            out.writeByte(TYPE_KEEPALIVE)
-                            out.writeShort(0)
-                            out.flush()
-                        }
-                        lastSent = System.currentTimeMillis()
-                    }
+                    sendKeepAliveIfNeeded()
                 }
                 wasOpen = open
             }
@@ -408,9 +488,11 @@ class IntercomService : Service() {
             active.set(false)
             transmitting = false
             micLevel = 0
-            try { rec.stop() } catch (_: Exception) {}
-            effects.forEach { it.release() }
-            rec.release()
+            opened?.let { (r, fx) ->
+                try { r.stop() } catch (_: Exception) {}
+                fx.forEach { it.release() }
+                r.release()
+            }
         }
     }
 
@@ -435,10 +517,14 @@ class IntercomService : Service() {
             .setBufferSizeInBytes(max(minBuf, frame * 2 * 4))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
+        val eq = Equalizer(rate)
         try {
             track.play()
             while (running && active.get()) {
                 val f = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                eq.update(eqBass, eqMid, eqTreble, eqVolume, eqVersion)
+                eq.process(f)
+                receivedFrames++
                 track.write(f, 0, f.size)
             }
         } catch (_: Exception) {

@@ -124,7 +124,98 @@ class MainActivity : Activity() {
             }
         }
 
+        buildEqualizerSection(economy.parent as LinearLayout, economy)
+
         askPermissions()
+    }
+
+    // ---------------------------------------------------------------- equalizador
+
+    private fun buildEqualizerSection(column: LinearLayout, after: android.view.View) {
+        val density = resources.displayMetrics.density
+        var index = column.indexOfChild(after) + 1
+
+        fun add(v: android.view.View, topDp: Int = 0) {
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = (topDp * density).toInt() }
+            column.addView(v, index++, lp)
+        }
+
+        fun label(text: String, size: Float = 16f, color: Int = Color.WHITE) = TextView(this).apply {
+            this.text = text
+            textSize = size
+            setTextColor(color)
+        }
+
+        // Microfone sempre aberto
+        val alwaysOpen = CheckBox(this).apply {
+            text = "Microfone sempre aberto (sem filtro de vento)"
+            textSize = 15f
+            setTextColor(Color.WHITE)
+            buttonTintList = ColorStateList.valueOf(Color.WHITE)
+            isChecked = prefs.getBoolean("sempreAberto", false)
+            IntercomService.alwaysOpen = isChecked
+            setOnCheckedChangeListener { _, c ->
+                IntercomService.alwaysOpen = c
+                prefs.edit().putBoolean("sempreAberto", c).apply()
+            }
+        }
+        add(alwaysOpen, 8)
+
+        add(label("🎚 Equalizador", 22f), 24)
+        add(label("Ajusta o som que VOCÊ escuta. Cada celular tem o seu.", 12f, Color.rgb(154, 164, 174)))
+
+        // nome, chave, mínimo dB, máximo dB, padrão
+        data class Ctrl(val name: String, val key: String, val min: Int, val max: Int, val def: Int, val onChange: (Int) -> Unit)
+        val controls = listOf(
+            Ctrl("Graves", "eqGraves", -12, 12, 0) { IntercomService.eqBass = it },
+            Ctrl("Médios (voz)", "eqMedios", -12, 12, 3) { IntercomService.eqMid = it },
+            Ctrl("Agudos", "eqAgudos", -12, 12, 0) { IntercomService.eqTreble = it },
+            Ctrl("Volume extra", "eqVolume", 0, 18, 0) { IntercomService.eqVolume = it },
+            Ctrl("Ganho do MEU microfone", "micGanho", -6, 18, 0) {
+                IntercomService.micGain = Math.pow(10.0, it / 20.0)
+            }
+        )
+        val seeks = mutableListOf<Pair<SeekBar, Ctrl>>()
+        for (c in controls) {
+            val title = label("")
+            val bar = SeekBar(this).apply { max = c.max - c.min }
+            fun show(db: Int) {
+                title.text = "${c.name}: ${if (db > 0) "+" else ""}$db dB"
+            }
+            val saved = prefs.getInt(c.key, c.def).coerceIn(c.min, c.max)
+            bar.progress = saved - c.min
+            show(saved)
+            c.onChange(saved)
+            bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
+                    val db = p + c.min
+                    show(db)
+                    c.onChange(db)
+                    IntercomService.eqVersion++
+                }
+                override fun onStartTrackingTouch(sb: SeekBar?) {}
+                override fun onStopTrackingTouch(sb: SeekBar?) {
+                    prefs.edit().putInt(c.key, (sb?.progress ?: 0) + c.min).apply()
+                }
+            })
+            add(title, 12)
+            add(bar)
+            seeks += bar to c
+        }
+        IntercomService.eqVersion++
+
+        val reset = Button(this).apply {
+            text = "Zerar equalizador"
+            setOnClickListener {
+                for ((bar, c) in seeks) {
+                    bar.progress = c.def - c.min
+                    prefs.edit().putInt(c.key, c.def).apply()
+                }
+            }
+        }
+        add(reset, 12)
     }
 
     override fun onResume() {
@@ -142,7 +233,15 @@ class MainActivity : Activity() {
         filterText.text = "Filtro de vento/ruído: $progress%"
     }
 
+    private var lastReceived = 0L
+    private var lastReceivedChange = 0L
+
     private fun refresh() {
+        val rx = IntercomService.receivedFrames
+        val now = System.currentTimeMillis()
+        if (rx != lastReceived) { lastReceived = rx; lastReceivedChange = now }
+        val receiving = IntercomService.connected && now - lastReceivedChange < 700
+
         statusText.text = IntercomService.status
         statusText.setTextColor(
             when {
@@ -158,7 +257,11 @@ class MainActivity : Activity() {
             !IntercomService.connected -> "Microfone: aguardando conexão"
             IntercomService.transmitting -> "🎙 Transmitindo sua voz"
             else -> "Silêncio (filtro fechado)"
-        } + "   [voz ${IntercomService.micLevel} / filtro ${IntercomService.gateThreshold}]"
+        } + "   [voz ${IntercomService.micLevel} / filtro ${IntercomService.gateThreshold}]" +
+            if (IntercomService.connected) {
+                "\nMic: ${IntercomService.micSource}  ·  " +
+                    if (receiving) "🔊 Recebendo voz do outro" else "Sem som chegando do outro"
+            } else ""
         muteButton.text = if (IntercomService.micMuted) "TIRAR DO MUDO" else "MUDO"
     }
 
