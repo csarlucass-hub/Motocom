@@ -38,6 +38,8 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 import kotlin.math.max
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /**
@@ -69,7 +71,10 @@ class IntercomService : Service() {
         private const val CHANNEL_ID = "intercom"
 
         // Estado lido pela tela (MainActivity)
-        @Volatile var status: String = "Desligado"
+        /** Número da versão: aparece no topo do app. */
+        const val VERSION = "1.4"
+
+        @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
         @Volatile var running = false
             private set
@@ -84,6 +89,8 @@ class IntercomService : Service() {
         @Volatile var micMuted = false
         @Volatile var gateThreshold = 700
         @Volatile var economyMode = false
+        /** Quantos blocos de 20 ms de bipe de teste ainda faltam mandar. */
+        @Volatile var testToneFrames = 0
     }
 
     private lateinit var audioManager: AudioManager
@@ -177,7 +184,7 @@ class IntercomService : Service() {
         connected = false
         transmitting = false
         micLevel = 0
-        setStatus("Desligado")
+        setStatus("Desligado (versão $VERSION)")
     }
 
     /** Lado "piloto": abre a porta e espera o outro celular conectar. */
@@ -270,7 +277,8 @@ class IntercomService : Service() {
         val headset = routeAudioToHeadset()
         setStatus(
             "Conectado com $peerName" +
-                if (headset) "\n🎧 Áudio no fone" else "\n⚠ Fone não encontrado: usando o alto-falante"
+                if (headset) "\n🎧 Áudio no fone (${currentRouteName()})"
+                else "\n⚠ Fone não encontrado: usando o alto-falante\nDisponíveis: ${availableRouteNames()}"
         )
         beep(true)
 
@@ -285,7 +293,7 @@ class IntercomService : Service() {
                     sleep(5000)
                     if (!running || !active.get()) break
                     if (routeAudioToHeadset()) {
-                        setStatus("Conectado com $peerName\n🎧 Áudio no fone")
+                        setStatus("Conectado com $peerName\n🎧 Áudio no fone (${currentRouteName()})")
                         break
                     }
                 }
@@ -337,6 +345,7 @@ class IntercomService : Service() {
         var hang = 0
         var wasOpen = false
         var lastSent = System.currentTimeMillis()
+        var phase = 0.0
 
         fun send(samples: ShortArray, n: Int) {
             for (i in 0 until n) enc[i] = MuLaw.encode(samples[i])
@@ -354,14 +363,24 @@ class IntercomService : Service() {
                 val n = rec.read(pcm, 0, frame)
                 if (n <= 0) continue
 
+                // Bipe de teste: troca o som do microfone por um tom de 880 Hz
+                val testing = testToneFrames > 0
+                if (testing) {
+                    testToneFrames--
+                    for (i in 0 until n) {
+                        pcm[i] = (sin(phase) * 8000).toInt().toShort()
+                        phase += 2 * PI * 880 / rate
+                    }
+                }
+
                 var sum = 0.0
                 for (i in 0 until n) sum += pcm[i] * pcm[i].toDouble()
                 val rms = sqrt(sum / n).toInt()
                 micLevel = rms
 
-                val loud = !micMuted && rms >= gateThreshold
+                val loud = testing || (!micMuted && rms >= gateThreshold)
                 if (loud) hang = GATE_HANG_FRAMES else if (hang > 0) hang--
-                val open = !micMuted && (loud || hang > 0)
+                val open = testing || (!micMuted && (loud || hang > 0))
                 transmitting = open
 
                 if (open) {
@@ -441,6 +460,14 @@ class IntercomService : Service() {
      */
     private fun routeAudioToHeadset(): Boolean {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        // Volume de ligação em ~80%, para não ficar baixo demais
+        try {
+            val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
+            val target = (maxVol * 0.8).toInt()
+            if (audioManager.getStreamVolume(AudioManager.STREAM_VOICE_CALL) < target) {
+                audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, target, 0)
+            }
+        } catch (_: Exception) {}
         if (Build.VERSION.SDK_INT >= 31) {
             repeat(10) {
                 val device = audioManager.availableCommunicationDevices.firstOrNull { isHeadsetType(it.type) }
@@ -468,6 +495,34 @@ class IntercomService : Service() {
             if (!hasHeadset) useSpeaker()
             return hasHeadset
         }
+    }
+
+    private fun typeName(type: Int) = when (type) {
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "auricular"
+        AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "alto-falante"
+        AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "fone BT (chamada)"
+        AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "fone BT (só mídia)"
+        AudioDeviceInfo.TYPE_BLE_HEADSET -> "fone BT LE"
+        AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_WIRED_HEADPHONES -> "fone com fio"
+        AudioDeviceInfo.TYPE_USB_HEADSET -> "fone USB"
+        else -> "tipo $type"
+    }
+
+    private fun currentRouteName(): String =
+        if (Build.VERSION.SDK_INT >= 31) audioManager.communicationDevice?.let { typeName(it.type) } ?: "?"
+        else "fone BT"
+
+    /** Lista o que o celular oferece, para diagnosticar quando o fone não aparece. */
+    private fun availableRouteNames(): String = try {
+        val list = if (Build.VERSION.SDK_INT >= 31) audioManager.availableCommunicationDevices
+        else audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).toList()
+        val outputs = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        val a2dpOnly = outputs.any { it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP } &&
+            list.none { isHeadsetType(it.type) }
+        list.map { typeName(it.type) }.distinct().joinToString(", ") +
+            if (a2dpOnly) "\n➜ O fone está só em MÍDIA: ative CHAMADAS nas configurações do Bluetooth" else ""
+    } catch (e: Exception) {
+        "?"
     }
 
     private fun useSpeaker() {

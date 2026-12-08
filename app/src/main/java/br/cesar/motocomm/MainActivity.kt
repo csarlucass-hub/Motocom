@@ -9,6 +9,7 @@ import android.bluetooth.BluetoothClass
 import android.bluetooth.BluetoothManager
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Color
 import android.os.Build
@@ -18,6 +19,7 @@ import android.os.Looper
 import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.SeekBar
 import android.widget.TextView
@@ -47,6 +49,7 @@ class MainActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        title = "MotoComm v${IntercomService.VERSION}"
         prefs = getSharedPreferences("motocomm", MODE_PRIVATE)
 
         statusText = findViewById(R.id.status)
@@ -54,6 +57,31 @@ class MainActivity : Activity() {
         levelText = findViewById(R.id.levelText)
         muteButton = findViewById(R.id.btnMute)
         filterText = findViewById(R.id.filterText)
+        levelBar.max = 2000
+
+        // Botão de bipe de teste (logo abaixo de MUDO / DESLIGAR)
+        val row = muteButton.parent as LinearLayout
+        val column = row.parent as LinearLayout
+        val density = resources.displayMetrics.density
+        val testButton = Button(this).apply {
+            text = "🔔 MANDAR BIPE DE TESTE"
+            textSize = 18f
+            backgroundTintList = ColorStateList.valueOf(Color.rgb(106, 27, 154))
+            setOnClickListener {
+                if (IntercomService.connected) {
+                    IntercomService.testToneFrames = 50 // 1 segundo
+                    Toast.makeText(this@MainActivity, "Bipe enviado: o outro deve ouvir no fone", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@MainActivity, "Conecte os celulares primeiro", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        column.addView(
+            testButton, column.indexOfChild(row) + 1,
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (72 * density).toInt()).apply {
+                topMargin = (8 * density).toInt()
+            }
+        )
 
         findViewById<Button>(R.id.btnHost).setOnClickListener {
             if (ready()) startIntercom(IntercomService.ACTION_HOST, null)
@@ -74,13 +102,13 @@ class MainActivity : Activity() {
 
         // Filtro de vento / sensibilidade
         val seek = findViewById<SeekBar>(R.id.filter)
-        seek.progress = prefs.getInt("filtro", 20)
+        seek.progress = prefs.getInt("filtro2", 10)
         applyFilter(seek.progress)
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) = applyFilter(p)
             override fun onStartTrackingTouch(s: SeekBar?) {}
             override fun onStopTrackingTouch(s: SeekBar?) {
-                prefs.edit().putInt("filtro", s?.progress ?: 20).apply()
+                prefs.edit().putInt("filtro2", s?.progress ?: 10).apply()
             }
         })
 
@@ -110,7 +138,7 @@ class MainActivity : Activity() {
     }
 
     private fun applyFilter(progress: Int) {
-        IntercomService.gateThreshold = 150 + progress * 35
+        IntercomService.gateThreshold = 40 + progress * 12
         filterText.text = "Filtro de vento/ruído: $progress%"
     }
 
@@ -130,7 +158,7 @@ class MainActivity : Activity() {
             !IntercomService.connected -> "Microfone: aguardando conexão"
             IntercomService.transmitting -> "🎙 Transmitindo sua voz"
             else -> "Silêncio (filtro fechado)"
-        }
+        } + "   [voz ${IntercomService.micLevel} / filtro ${IntercomService.gateThreshold}]"
         muteButton.text = if (IntercomService.micMuted) "TIRAR DO MUDO" else "MUDO"
     }
 
