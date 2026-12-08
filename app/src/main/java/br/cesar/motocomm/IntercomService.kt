@@ -1,0 +1,473 @@
+package br.cesar.motocomm
+
+import android.annotation.SuppressLint
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothServerSocket
+import android.bluetooth.BluetoothSocket
+import android.content.Context
+import android.content.Intent
+import android.content.pm.ServiceInfo
+import android.media.AudioAttributes
+import android.media.AudioDeviceInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioRecord
+import android.media.AudioTrack
+import android.media.MediaRecorder
+import android.media.ToneGenerator
+import android.media.audiofx.AcousticEchoCanceler
+import android.media.audiofx.AutomaticGainControl
+import android.media.audiofx.NoiseSuppressor
+import android.os.Build
+import android.os.IBinder
+import android.os.PowerManager
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.DataInputStream
+import java.io.DataOutputStream
+import java.io.IOException
+import java.util.UUID
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.concurrent.thread
+import kotlin.math.max
+import kotlin.math.sqrt
+
+/**
+ * Serviço que fica rodando com a tela apagada:
+ *  - liga os dois celulares por Bluetooth (RFCOMM)
+ *  - capta a voz pelo microfone do fone e manda para o outro celular
+ *  - toca no fone a voz que chega do outro celular
+ *  - reconecta sozinho se a conexão cair
+ */
+@SuppressLint("MissingPermission")
+class IntercomService : Service() {
+
+    companion object {
+        const val ACTION_HOST = "br.cesar.motocomm.HOST"
+        const val ACTION_JOIN = "br.cesar.motocomm.JOIN"
+        const val ACTION_STOP = "br.cesar.motocomm.STOP"
+        const val EXTRA_ADDRESS = "address"
+
+        /** Identificador do app no Bluetooth (igual nos dois celulares). */
+        val SERVICE_UUID: UUID = UUID.fromString("8f3c1a52-6b7e-4d2a-9c1f-3e5b7a9d0c11")
+
+        private const val MAGIC = 0x4D4F544F // "MOTO"
+        private const val PROTOCOL_VERSION = 1
+        private const val TYPE_AUDIO = 1
+        private const val TYPE_KEEPALIVE = 2
+        private const val MAX_QUEUE = 8          // ~160 ms: acima disso descarta para não acumular atraso
+        private const val GATE_HANG_FRAMES = 30  // mantém aberto ~600 ms depois que você para de falar
+        private const val CHANNEL_ID = "intercom"
+
+        // Estado lido pela tela (MainActivity)
+        @Volatile var status: String = "Desligado"
+            private set
+        @Volatile var running = false
+            private set
+        @Volatile var connected = false
+            private set
+        @Volatile var micLevel = 0
+            private set
+        @Volatile var transmitting = false
+            private set
+
+        // Ajustes vindos da tela
+        @Volatile var micMuted = false
+        @Volatile var gateThreshold = 700
+        @Volatile var economyMode = false
+    }
+
+    private lateinit var audioManager: AudioManager
+    private var adapter: BluetoothAdapter? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var tone: ToneGenerator? = null
+
+    @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var socket: BluetoothSocket? = null
+    private var worker: Thread? = null
+
+    override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        adapter = getSystemService(BluetoothManager::class.java)?.adapter
+        createChannel()
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        when (intent?.action) {
+            ACTION_STOP -> {
+                stopEverything()
+                stopForeground(STOP_FOREGROUND_REMOVE)
+                stopSelf()
+                return START_NOT_STICKY
+            }
+            ACTION_HOST, ACTION_JOIN -> {
+                goForeground()
+                stopEverything()
+                startEverything(intent.action == ACTION_HOST, intent.getStringExtra(EXTRA_ADDRESS))
+            }
+        }
+        return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        stopEverything()
+        super.onDestroy()
+    }
+
+    // ---------------------------------------------------------------- ciclo
+
+    private fun startEverything(host: Boolean, address: String?) {
+        running = true
+        wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
+            .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motocomm:intercom")
+            .apply { acquire() }
+        tone = try { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) } catch (e: Exception) { null }
+
+        worker = thread(name = "conexao") {
+            while (running) {
+                try {
+                    val s = if (host) waitForPeer() else connectToPeer(address) ?: continue
+                    socket = s
+                    runSession(s)
+                } catch (e: Exception) {
+                    if (running) setStatus("Conexão perdida. Tentando de novo…")
+                } finally {
+                    closeQuietly(socket)
+                    socket = null
+                    if (connected) {
+                        connected = false
+                        beep(false)
+                    }
+                }
+                if (running) sleep(1500)
+            }
+        }
+    }
+
+    private fun stopEverything() {
+        running = false
+        closeQuietly(serverSocket)
+        serverSocket = null
+        closeQuietly(socket)
+        socket = null
+        worker?.join(2000)
+        worker = null
+        releaseAudioRoute()
+        tone?.release()
+        tone = null
+        wakeLock?.let { if (it.isHeld) it.release() }
+        wakeLock = null
+        connected = false
+        transmitting = false
+        micLevel = 0
+        setStatus("Desligado")
+    }
+
+    /** Lado "piloto": abre a porta e espera o outro celular conectar. */
+    private fun waitForPeer(): BluetoothSocket {
+        val a = adapter ?: throw IOException("Bluetooth indisponível")
+        val server = serverSocket ?: a.listenUsingInsecureRfcommWithServiceRecord("MotoComm", SERVICE_UUID)
+            .also { serverSocket = it }
+        setStatus("Aguardando o outro celular conectar…")
+        return server.accept()
+    }
+
+    /** Lado "garupa": tenta conectar no celular escolhido. */
+    private fun connectToPeer(address: String?): BluetoothSocket? {
+        val a = adapter ?: throw IOException("Bluetooth indisponível")
+        val device = a.getRemoteDevice(address ?: throw IOException("Nenhum celular escolhido"))
+        setStatus("Procurando ${device.name ?: "o outro celular"}…")
+        a.cancelDiscovery()
+        val s = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
+        return try {
+            s.connect()
+            s
+        } catch (e: IOException) {
+            closeQuietly(s)
+            setStatus("Não achei o outro celular. Ele já apertou AGUARDAR? Tentando de novo…")
+            sleep(2500)
+            null
+        }
+    }
+
+    // ---------------------------------------------------------------- sessão
+
+    private fun runSession(s: BluetoothSocket) {
+        val out = DataOutputStream(BufferedOutputStream(s.outputStream, 4096))
+        val inp = DataInputStream(BufferedInputStream(s.inputStream, 8192))
+        val myRate = if (economyMode) 8000 else 16000
+
+        // Apresentação: confere se o outro lado é o MotoComm e combina a taxa de áudio
+        synchronized(out) {
+            out.writeInt(MAGIC)
+            out.writeByte(PROTOCOL_VERSION)
+            out.writeInt(myRate)
+            out.flush()
+        }
+        if (inp.readInt() != MAGIC) throw IOException("O outro aparelho não é o MotoComm")
+        inp.readUnsignedByte()
+        val peerRate = inp.readInt()
+        if (peerRate != 8000 && peerRate != 16000) throw IOException("Taxa de áudio inválida")
+
+        val headset = routeAudioToHeadset()
+        connected = true
+        setStatus(
+            "Conectado com ${s.remoteDevice.name ?: "o outro celular"}" +
+                if (headset) "" else "\n⚠ Fone não encontrado: usando o celular"
+        )
+        beep(true)
+
+        val active = AtomicBoolean(true)
+        val queue = ArrayBlockingQueue<ShortArray>(MAX_QUEUE + 4)
+        val mic = thread(name = "microfone") { micLoop(out, myRate, active) }
+        val player = thread(name = "alto-falante") { playLoop(queue, peerRate, active) }
+
+        try {
+            while (running && active.get()) {
+                val type = inp.readUnsignedByte()
+                val len = inp.readUnsignedShort()
+                val buf = ByteArray(len)
+                inp.readFully(buf)
+                if (type == TYPE_AUDIO) {
+                    val pcm = ShortArray(len) { MuLaw.decode(buf[it]) }
+                    while (queue.size >= MAX_QUEUE) queue.poll()
+                    queue.offer(pcm)
+                }
+                // TYPE_KEEPALIVE: só prova que a conexão está viva
+            }
+        } finally {
+            active.set(false)
+            closeQuietly(s)
+            mic.join(1500)
+            player.join(1500)
+            transmitting = false
+        }
+    }
+
+    /** Microfone do fone → filtro de voz → compressão → Bluetooth. */
+    private fun micLoop(out: DataOutputStream, rate: Int, active: AtomicBoolean) {
+        val frame = rate / 50 // 20 ms
+        val minBuf = AudioRecord.getMinBufferSize(rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val rec = AudioRecord(
+            MediaRecorder.AudioSource.VOICE_COMMUNICATION,
+            rate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT,
+            max(minBuf, frame * 2 * 4)
+        )
+        val effects = listOfNotNull(
+            if (NoiseSuppressor.isAvailable()) NoiseSuppressor.create(rec.audioSessionId) else null,
+            if (AcousticEchoCanceler.isAvailable()) AcousticEchoCanceler.create(rec.audioSessionId) else null,
+            if (AutomaticGainControl.isAvailable()) AutomaticGainControl.create(rec.audioSessionId) else null
+        )
+        effects.forEach { try { it.enabled = true } catch (_: Exception) {} }
+
+        val pcm = ShortArray(frame)
+        val previous = ShortArray(frame)
+        var hasPrevious = false
+        val enc = ByteArray(frame)
+        var hang = 0
+        var wasOpen = false
+        var lastSent = System.currentTimeMillis()
+
+        fun send(samples: ShortArray, n: Int) {
+            for (i in 0 until n) enc[i] = MuLaw.encode(samples[i])
+            synchronized(out) {
+                out.writeByte(TYPE_AUDIO)
+                out.writeShort(n)
+                out.write(enc, 0, n)
+                out.flush()
+            }
+        }
+
+        try {
+            rec.startRecording()
+            while (running && active.get()) {
+                val n = rec.read(pcm, 0, frame)
+                if (n <= 0) continue
+
+                var sum = 0.0
+                for (i in 0 until n) sum += pcm[i] * pcm[i].toDouble()
+                val rms = sqrt(sum / n).toInt()
+                micLevel = rms
+
+                val loud = !micMuted && rms >= gateThreshold
+                if (loud) hang = GATE_HANG_FRAMES else if (hang > 0) hang--
+                val open = !micMuted && (loud || hang > 0)
+                transmitting = open
+
+                if (open) {
+                    // manda os 20 ms anteriores para não cortar o começo da palavra
+                    if (!wasOpen && hasPrevious) send(previous, frame)
+                    send(pcm, n)
+                    lastSent = System.currentTimeMillis()
+                } else {
+                    System.arraycopy(pcm, 0, previous, 0, frame)
+                    hasPrevious = n == frame
+                    if (System.currentTimeMillis() - lastSent > 1000) {
+                        synchronized(out) {
+                            out.writeByte(TYPE_KEEPALIVE)
+                            out.writeShort(0)
+                            out.flush()
+                        }
+                        lastSent = System.currentTimeMillis()
+                    }
+                }
+                wasOpen = open
+            }
+        } catch (e: Exception) {
+            closeQuietly(socket) // derruba a leitura para reconectar
+        } finally {
+            active.set(false)
+            transmitting = false
+            micLevel = 0
+            try { rec.stop() } catch (_: Exception) {}
+            effects.forEach { it.release() }
+            rec.release()
+        }
+    }
+
+    /** Bluetooth → fila curta (evita acumular atraso) → fone. */
+    private fun playLoop(queue: ArrayBlockingQueue<ShortArray>, rate: Int, active: AtomicBoolean) {
+        val frame = rate / 50
+        val minBuf = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_16BIT)
+        val track = AudioTrack.Builder()
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .setAudioFormat(
+                AudioFormat.Builder()
+                    .setSampleRate(rate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .build()
+            )
+            .setBufferSizeInBytes(max(minBuf, frame * 2 * 4))
+            .setTransferMode(AudioTrack.MODE_STREAM)
+            .build()
+        try {
+            track.play()
+            while (running && active.get()) {
+                val f = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
+                track.write(f, 0, f.size)
+            }
+        } catch (_: Exception) {
+        } finally {
+            try { track.stop() } catch (_: Exception) {}
+            track.release()
+        }
+    }
+
+    // ---------------------------------------------------------------- áudio do fone
+
+    /** Manda microfone e som para o fone Bluetooth (modo ligação). */
+    private fun routeAudioToHeadset(): Boolean {
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        return if (Build.VERSION.SDK_INT >= 31) {
+            val device = audioManager.availableCommunicationDevices.firstOrNull {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+            }
+            device != null && audioManager.setCommunicationDevice(device)
+        } else {
+            @Suppress("DEPRECATION")
+            run {
+                audioManager.startBluetoothSco()
+                audioManager.isBluetoothScoOn = true
+                audioManager.isBluetoothScoAvailableOffCall
+            }
+        }
+    }
+
+    private fun releaseAudioRoute() {
+        try {
+            if (Build.VERSION.SDK_INT >= 31) {
+                audioManager.clearCommunicationDevice()
+            } else {
+                @Suppress("DEPRECATION")
+                run {
+                    audioManager.isBluetoothScoOn = false
+                    audioManager.stopBluetoothSco()
+                }
+            }
+            audioManager.mode = AudioManager.MODE_NORMAL
+        } catch (_: Exception) {
+        }
+    }
+
+    private fun beep(ok: Boolean) {
+        try {
+            tone?.startTone(if (ok) ToneGenerator.TONE_PROP_ACK else ToneGenerator.TONE_PROP_NACK, 300)
+        } catch (_: Exception) {
+        }
+    }
+
+    // ---------------------------------------------------------------- notificação
+
+    private fun createChannel() {
+        val ch = NotificationChannel(CHANNEL_ID, "Intercomunicador", NotificationManager.IMPORTANCE_LOW)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(ch)
+    }
+
+    private fun buildNotification(text: String): Notification {
+        val open = PendingIntent.getActivity(
+            this, 0, Intent(this, MainActivity::class.java),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        val stop = PendingIntent.getService(
+            this, 1, Intent(this, IntercomService::class.java).setAction(ACTION_STOP),
+            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+        )
+        return Notification.Builder(this, CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_headset)
+            .setContentTitle("MotoComm")
+            .setContentText(text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .addAction(Notification.Action.Builder(null, "Desligar", stop).build())
+            .build()
+    }
+
+    private fun goForeground() {
+        val n = buildNotification("Iniciando…")
+        if (Build.VERSION.SDK_INT >= 29) {
+            startForeground(
+                1, n,
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            )
+        } else {
+            startForeground(1, n)
+        }
+    }
+
+    private fun setStatus(text: String) {
+        status = text
+        if (running) {
+            try {
+                getSystemService(NotificationManager::class.java).notify(1, buildNotification(text.lineSequence().first()))
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- utilidades
+
+    private fun sleep(ms: Long) {
+        try { Thread.sleep(ms) } catch (_: InterruptedException) {}
+    }
+
+    private fun closeQuietly(c: java.io.Closeable?) {
+        try { c?.close() } catch (_: Exception) {}
+    }
+}

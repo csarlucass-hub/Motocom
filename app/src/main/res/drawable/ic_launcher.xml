@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path android:fillColor="#1565C0" android:pathData="M54,4a50,50 0,1 1,0 100a50,50 0,1 1,0 -100z" />
+    <!-- fone de ouvido -->
+    <path
+        android:fillColor="#00000000"
+        android:strokeColor="#FFFFFF"
+        android:strokeWidth="7"
+        android:pathData="M28,62 L28,52 A26,26 0,0 1,80 52 L80,62" />
+    <path android:fillColor="#FFFFFF" android:pathData="M22,58h14v24h-14z" />
+    <path android:fillColor="#FFFFFF" android:pathData="M72,58h14v24h-14z" />
+    <!-- ondas de voz -->
+    <path android:fillColor="#FFC107" android:pathData="M44,66h4v10h-4z M52,60h4v22h-4z M60,66h4v10h-4z" />
+</vector>
