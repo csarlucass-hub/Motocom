@@ -264,11 +264,13 @@ class IntercomService : Service() {
         val peerRate = inp.readInt()
         if (peerRate != 8000 && peerRate != 16000) throw IOException("Taxa de áudio inválida")
 
-        val headset = routeAudioToHeadset()
+        val peerName = s.remoteDevice.name ?: "o outro celular"
         connected = true
+        setStatus("Conectado com $peerName\nProcurando o fone…")
+        val headset = routeAudioToHeadset()
         setStatus(
-            "Conectado com ${s.remoteDevice.name ?: "o outro celular"}" +
-                if (headset) "" else "\n⚠ Fone não encontrado: usando o celular"
+            "Conectado com $peerName" +
+                if (headset) "\n🎧 Áudio no fone" else "\n⚠ Fone não encontrado: usando o alto-falante"
         )
         beep(true)
 
@@ -276,6 +278,19 @@ class IntercomService : Service() {
         val queue = ArrayBlockingQueue<ShortArray>(MAX_QUEUE + 4)
         val mic = thread(name = "microfone") { micLoop(out, myRate, active) }
         val player = thread(name = "alto-falante") { playLoop(queue, peerRate, active) }
+        if (!headset) {
+            // Continua tentando achar o fone (ex.: fone ligado depois da conexão)
+            thread(name = "procura-fone") {
+                while (running && active.get()) {
+                    sleep(5000)
+                    if (!running || !active.get()) break
+                    if (routeAudioToHeadset()) {
+                        setStatus("Conectado com $peerName\n🎧 Áudio no fone")
+                        break
+                    }
+                }
+            }
+        }
 
         try {
             while (running && active.get()) {
@@ -416,21 +431,53 @@ class IntercomService : Service() {
 
     // ---------------------------------------------------------------- áudio do fone
 
-    /** Manda microfone e som para o fone Bluetooth (modo ligação). */
+    private fun isHeadsetType(type: Int) =
+        type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
+
+    /**
+     * Manda microfone e som para o fone Bluetooth (modo ligação).
+     * Tenta por alguns segundos, porque o fone demora a aparecer depois que o modo ligação liga.
+     * Se não achar o fone, usa o ALTO-FALANTE do celular (para pelo menos dar para ouvir no teste).
+     */
     private fun routeAudioToHeadset(): Boolean {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-        return if (Build.VERSION.SDK_INT >= 31) {
-            val device = audioManager.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+        if (Build.VERSION.SDK_INT >= 31) {
+            repeat(10) {
+                val device = audioManager.availableCommunicationDevices.firstOrNull { isHeadsetType(it.type) }
+                if (device != null && audioManager.setCommunicationDevice(device)) return true
+                sleep(300)
             }
-            device != null && audioManager.setCommunicationDevice(device)
+            // Plano B: jeito antigo de ligar o áudio de ligação no fone
+            @Suppress("DEPRECATION")
+            run { audioManager.startBluetoothSco() }
+            sleep(2000)
+            if (audioManager.communicationDevice?.type?.let { isHeadsetType(it) } == true) return true
+            useSpeaker()
+            return false
         } else {
             @Suppress("DEPRECATION")
             run {
+                audioManager.isSpeakerphoneOn = false
                 audioManager.startBluetoothSco()
                 audioManager.isBluetoothScoOn = true
-                audioManager.isBluetoothScoAvailableOffCall
+                var waited = 0
+                while (!audioManager.isBluetoothScoOn && waited < 3000) { sleep(300); waited += 300 }
             }
+            sleep(1000)
+            val hasHeadset = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isHeadsetType(it.type) }
+            if (!hasHeadset) useSpeaker()
+            return hasHeadset
+        }
+    }
+
+    private fun useSpeaker() {
+        if (Build.VERSION.SDK_INT >= 31) {
+            audioManager.availableCommunicationDevices
+                .firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER }
+                ?.let { audioManager.setCommunicationDevice(it) }
+        } else {
+            @Suppress("DEPRECATION")
+            run { audioManager.isSpeakerphoneOn = true }
         }
     }
 
@@ -438,12 +485,12 @@ class IntercomService : Service() {
         try {
             if (Build.VERSION.SDK_INT >= 31) {
                 audioManager.clearCommunicationDevice()
-            } else {
-                @Suppress("DEPRECATION")
-                run {
-                    audioManager.isBluetoothScoOn = false
-                    audioManager.stopBluetoothSco()
-                }
+            }
+            @Suppress("DEPRECATION")
+            run {
+                audioManager.isSpeakerphoneOn = false
+                audioManager.isBluetoothScoOn = false
+                audioManager.stopBluetoothSco()
             }
             audioManager.mode = AudioManager.MODE_NORMAL
         } catch (_: Exception) {
