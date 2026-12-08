@@ -58,6 +58,7 @@ class IntercomService : Service() {
 
         /** Identificador do app no Bluetooth (igual nos dois celulares). */
         val SERVICE_UUID: UUID = UUID.fromString("8f3c1a52-6b7e-4d2a-9c1f-3e5b7a9d0c11")
+        val SERVICE_UUID_INSECURE: UUID = UUID.fromString("8f3c1a52-6b7e-4d2a-9c1f-3e5b7a9d0c12")
 
         private const val MAGIC = 0x4D4F544F // "MOTO"
         private const val PROTOCOL_VERSION = 1
@@ -90,7 +91,7 @@ class IntercomService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var tone: ToneGenerator? = null
 
-    @Volatile private var serverSocket: BluetoothServerSocket? = null
+    @Volatile private var serverSockets: List<BluetoothServerSocket> = emptyList()
     @Volatile private var socket: BluetoothSocket? = null
     private var worker: Thread? = null
 
@@ -141,7 +142,12 @@ class IntercomService : Service() {
                     socket = s
                     runSession(s)
                 } catch (e: Exception) {
-                    if (running) setStatus("Conexão perdida. Tentando de novo…")
+                    if (running) {
+                        setStatus(
+                            (if (connected) "Conexão perdida" else "Erro: ${e.message ?: e.javaClass.simpleName}") +
+                                ". Tentando de novo…"
+                        )
+                    }
                 } finally {
                     closeQuietly(socket)
                     socket = null
@@ -157,8 +163,8 @@ class IntercomService : Service() {
 
     private fun stopEverything() {
         running = false
-        closeQuietly(serverSocket)
-        serverSocket = null
+        serverSockets.forEach { closeQuietly(it) }
+        serverSockets = emptyList()
         closeQuietly(socket)
         socket = null
         worker?.join(2000)
@@ -177,28 +183,64 @@ class IntercomService : Service() {
     /** Lado "piloto": abre a porta e espera o outro celular conectar. */
     private fun waitForPeer(): BluetoothSocket {
         val a = adapter ?: throw IOException("Bluetooth indisponível")
-        val server = serverSocket ?: a.listenUsingInsecureRfcommWithServiceRecord("MotoComm", SERVICE_UUID)
-            .also { serverSocket = it }
-        setStatus("Aguardando o outro celular conectar…")
-        return server.accept()
+        // Abre duas "portas": uma segura (pareada) e uma aberta. A primeira que conectar vale.
+        val secure = a.listenUsingRfcommWithServiceRecord("MotoComm", SERVICE_UUID)
+        val insecure = try {
+            a.listenUsingInsecureRfcommWithServiceRecord("MotoComm aberto", SERVICE_UUID_INSECURE)
+        } catch (e: IOException) {
+            null
+        }
+        val servers = listOfNotNull(secure, insecure)
+        serverSockets = servers
+        setStatus("Aguardando o outro celular conectar…\nNo outro celular: CONECTAR e escolha ${a.name ?: "este celular"}")
+
+        val result = ArrayBlockingQueue<Any>(servers.size)
+        servers.forEach { srv ->
+            thread(name = "porta") {
+                try { result.offer(srv.accept()) } catch (e: IOException) { result.offer(e) }
+            }
+        }
+        try {
+            var failures = 0
+            while (true) {
+                val r = result.take()
+                if (r is BluetoothSocket) return r
+                failures++
+                if (failures >= servers.size) throw (r as IOException)
+            }
+        } finally {
+            servers.forEach { closeQuietly(it) }
+            serverSockets = emptyList()
+        }
     }
 
-    /** Lado "garupa": tenta conectar no celular escolhido. */
+    /** Lado "garupa": tenta conectar no celular escolhido (modo seguro, depois aberto). */
     private fun connectToPeer(address: String?): BluetoothSocket? {
         val a = adapter ?: throw IOException("Bluetooth indisponível")
         val device = a.getRemoteDevice(address ?: throw IOException("Nenhum celular escolhido"))
-        setStatus("Procurando ${device.name ?: "o outro celular"}…")
+        val name = device.name ?: "o outro celular"
+        setStatus("Conectando em $name…")
         a.cancelDiscovery()
-        val s = device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID)
-        return try {
-            s.connect()
-            s
-        } catch (e: IOException) {
-            closeQuietly(s)
-            setStatus("Não achei o outro celular. Ele já apertou AGUARDAR? Tentando de novo…")
-            sleep(2500)
-            null
+
+        var lastError = ""
+        val attempts = listOf(
+            { device.createRfcommSocketToServiceRecord(SERVICE_UUID) },
+            { device.createInsecureRfcommSocketToServiceRecord(SERVICE_UUID_INSECURE) }
+        )
+        for (make in attempts) {
+            if (!running) return null
+            val s = try { make() } catch (e: IOException) { lastError = e.message ?: "erro"; continue }
+            try {
+                s.connect()
+                return s
+            } catch (e: IOException) {
+                closeQuietly(s)
+                lastError = e.message ?: e.javaClass.simpleName
+            }
         }
+        setStatus("Não conectou em $name ($lastError).\nO outro celular está em AGUARDAR? Tentando de novo…")
+        sleep(3000)
+        return null
     }
 
     // ---------------------------------------------------------------- sessão
