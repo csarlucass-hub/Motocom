@@ -220,7 +220,9 @@ class IntercomService : Service() {
         val device = a.getRemoteDevice(address ?: throw IOException("Nenhum celular escolhido"))
         val name = device.name ?: "o outro celular"
         setStatus("Conectando em $name…")
-        a.cancelDiscovery()
+        // Parar uma busca em andamento deixa a conexão mais rápida, mas no Android 12+
+        // isso exige outra permissão. Se não der, segue sem parar a busca.
+        try { if (a.isDiscovering) a.cancelDiscovery() } catch (_: SecurityException) {}
 
         var lastError = ""
         val attempts = listOf(
