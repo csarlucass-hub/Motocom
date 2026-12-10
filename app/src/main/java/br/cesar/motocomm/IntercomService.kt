@@ -27,7 +27,11 @@ import android.media.ToneGenerator
 import android.media.audiofx.AcousticEchoCanceler
 import android.media.audiofx.AutomaticGainControl
 import android.media.audiofx.NoiseSuppressor
+import android.media.projection.MediaProjection
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
 import android.os.PowerManager
 import java.io.BufferedInputStream
@@ -70,6 +74,17 @@ class IntercomService : Service() {
         const val EXTRA_ADDRESS = "address"
         const val EXTRA_CODE = "code"
         const val EXTRA_MODE = "mode"
+
+        // Música
+        const val ACTION_MUSIC_FILES = "br.cesar.motocomm.MUSIC_FILES"
+        const val ACTION_MUSIC_CAPTURE = "br.cesar.motocomm.MUSIC_CAPTURE"
+        const val ACTION_MUSIC_STOP = "br.cesar.motocomm.MUSIC_STOP"
+        const val ACTION_MUSIC_PAUSE = "br.cesar.motocomm.MUSIC_PAUSE"
+        const val ACTION_MUSIC_NEXT = "br.cesar.motocomm.MUSIC_NEXT"
+        const val ACTION_MUSIC_PREV = "br.cesar.motocomm.MUSIC_PREV"
+        const val EXTRA_URIS = "uris"
+        const val EXTRA_RESULT_CODE = "resultCode"
+        const val EXTRA_RESULT_DATA = "resultData"
         const val MODE_WIFI = "wifi"
         const val MODE_BT = "bt"
 
@@ -90,6 +105,7 @@ class IntercomService : Service() {
         private const val TYPE_KEEPALIVE = 2
         private const val TYPE_PING = 3          // mede o tempo de ida e volta pelo Bluetooth
         private const val TYPE_PONG = 4
+        private const val TYPE_MUSIC = 5         // música compartilhada (mono 16 kHz, μ-law)
         private const val MAX_QUEUE = 3          // ~60 ms: acima disso descarta para não acumular atraso
         // Só descarta áudio se a ida e volta passar disso (engasgo sério). Antes era 250 ms,
         // o que derrubava todo o áudio no Wi-Fi Direct quando ele entrava em economia de energia.
@@ -99,7 +115,7 @@ class IntercomService : Service() {
 
         // Estado lido pela tela (MainActivity)
         /** Número da versão: aparece no topo do app. */
-        const val VERSION = "2.0.3"
+        const val VERSION = "2.1"
 
         @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
@@ -129,6 +145,23 @@ class IntercomService : Service() {
         @Volatile var micGain = 1.0
         /** Microfone sempre aberto (ignora o filtro de vento). */
         @Volatile var alwaysOpen = false
+
+        // Mixer (0.0 a 1.0) e música
+        @Volatile var voiceVolume = 0.8f
+        @Volatile var musicVolume = 0.5f
+        /** Abaixa a música quando alguém fala. */
+        @Volatile var duckingEnabled = true
+        /** Você está falando agora (voz acima do filtro). */
+        @Volatile var speaking = false
+            private set
+        @Volatile var musicStatus = ""
+            private set
+        /** Este celular está tocando/compartilhando música. */
+        @Volatile var musicActive = false
+            private set
+        /** Está chegando música do outro celular. */
+        @Volatile var lastRemoteMusicAt = 0L
+            private set
 
         // Diagnóstico
         @Volatile var micSource = "-"
@@ -165,6 +198,12 @@ class IntercomService : Service() {
     @Volatile private var groupReady = false
     @Volatile private var p2pJoined = false
 
+    // Música: a fila é tocada pelo alto-falante; a saída manda para o outro celular
+    private val musicQueue = ArrayBlockingQueue<ShortArray>(8)
+    @Volatile private var sessionOut: DataOutputStream? = null
+    @Volatile private var musicSource: MusicSource? = null
+    @Volatile private var currentMode = MODE_WIFI
+
     /** Uma conexão pronta com o outro celular, seja por Wi-Fi ou Bluetooth. */
     private class Link(val input: InputStream, val output: OutputStream, val peerName: String, val closeable: Closeable)
     @Volatile private var worker: Thread? = null
@@ -186,6 +225,22 @@ class IntercomService : Service() {
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_MUSIC_FILES -> {
+                val uris: ArrayList<Uri>? = if (Build.VERSION.SDK_INT >= 33) {
+                    intent.getParcelableArrayListExtra(EXTRA_URIS, Uri::class.java)
+                } else {
+                    @Suppress("DEPRECATION")
+                    intent.getParcelableArrayListExtra(EXTRA_URIS)
+                }
+                if (!uris.isNullOrEmpty()) {
+                    startMusic(FileMusicSource(this, uris, { deliverMusic(it, true) }, { musicStatus = it }))
+                }
+            }
+            ACTION_MUSIC_CAPTURE -> startCapture(intent)
+            ACTION_MUSIC_STOP -> stopMusic()
+            ACTION_MUSIC_PAUSE -> musicSource?.togglePause()
+            ACTION_MUSIC_NEXT -> musicSource?.next()
+            ACTION_MUSIC_PREV -> musicSource?.previous()
             ACTION_HOST, ACTION_JOIN -> {
                 goForeground()
                 stopEverything()
@@ -209,6 +264,7 @@ class IntercomService : Service() {
 
     private fun startEverything(host: Boolean, address: String?, code: String, mode: String) {
         running = true
+        currentMode = mode
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motocomm:intercom")
             .apply { acquire() }
@@ -272,6 +328,7 @@ class IntercomService : Service() {
 
     private fun stopEverything() {
         running = false
+        stopMusic()
         serverSockets.forEach { closeQuietly(it) }
         serverSockets = emptyList()
         closeQuietly(socket)
@@ -376,6 +433,88 @@ class IntercomService : Service() {
         setStatus("Não conectou em $name ($lastError).\nO outro celular está em AGUARDAR? Tentando de novo…")
         sleep(3000)
         return null
+    }
+
+    // ---------------------------------------------------------------- música
+
+    private fun startMusic(source: MusicSource) {
+        stopMusic()
+        musicQueue.clear()
+        musicSource = source
+        musicActive = true
+        source.start()
+    }
+
+    private fun stopMusic() {
+        musicSource?.stop()
+        musicSource = null
+        musicActive = false
+        musicStatus = ""
+        musicQueue.clear()
+    }
+
+    /** Recebe a autorização de captura vinda da tela e começa a compartilhar o som do celular. */
+    private fun startCapture(intent: Intent) {
+        if (Build.VERSION.SDK_INT < 29) {
+            musicStatus = "Compartilhar o som precisa de Android 10+"
+            return
+        }
+        val code = intent.getIntExtra(EXTRA_RESULT_CODE, 0)
+        val data: Intent? = if (Build.VERSION.SDK_INT >= 33) {
+            intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(EXTRA_RESULT_DATA)
+        }
+        if (data == null) return
+        try {
+            // O Android exige este "tipo" no serviço antes de liberar a captura
+            startForeground(
+                1, buildNotification(status.lineSequence().first()),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE or
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
+            )
+            val manager = getSystemService(MediaProjectionManager::class.java)
+            val projection = manager.getMediaProjection(code, data)
+            if (projection == null) {
+                musicStatus = "Autorização de captura recusada"
+                return
+            }
+            projection.registerCallback(object : MediaProjection.Callback() {
+                override fun onStop() {
+                    if (musicSource is CaptureMusicSource) {
+                        musicActive = false
+                        musicStatus = ""
+                    }
+                }
+            }, Handler(mainLooper))
+            // O próprio app de música já toca neste celular; aqui só mandamos para o outro.
+            startMusic(CaptureMusicSource(projection, { deliverMusic(it, false) }, { musicStatus = it }))
+        } catch (e: Exception) {
+            musicStatus = "Não deu para compartilhar o som: ${e.message ?: "erro"}"
+        }
+    }
+
+    /** Entrega um bloco de música: toca aqui (se for o caso) e manda para o outro celular. */
+    private fun deliverMusic(block: ShortArray, playHere: Boolean) {
+        if (playHere) {
+            while (musicQueue.size >= 6) musicQueue.poll()
+            musicQueue.offer(block)
+        }
+        // Pelo Bluetooth antigo não cabe música junto com a voz: só no Wi-Fi Direct
+        if (currentMode != MODE_WIFI) return
+        val out = sessionOut ?: return
+        val enc = ByteArray(block.size) { MuLaw.encode(block[it]) }
+        try {
+            synchronized(out) {
+                out.writeByte(TYPE_MUSIC)
+                out.writeShort(enc.size)
+                out.write(enc)
+                out.flush()
+            }
+        } catch (_: IOException) {
+        }
     }
 
     // ---------------------------------------------------------------- Wi-Fi Direct
@@ -549,6 +688,7 @@ class IntercomService : Service() {
         rttMs = 0
         playbackDelayMs = 0
         droppedFrames = 0
+        sessionOut = out
         val active = AtomicBoolean(true)
         val queue = ArrayBlockingQueue<ShortArray>(MAX_QUEUE + 4)
         val mic = thread(name = "microfone") { micLoop(out, myRate, active) }
@@ -590,6 +730,12 @@ class IntercomService : Service() {
                         while (queue.size >= MAX_QUEUE) { queue.poll(); droppedFrames++ }
                         queue.offer(pcm)
                     }
+                    TYPE_MUSIC -> {
+                        val pcm = ShortArray(len) { MuLaw.decode(buf[it]) }
+                        while (musicQueue.size >= 6) musicQueue.poll()
+                        musicQueue.offer(pcm)
+                        lastRemoteMusicAt = System.currentTimeMillis()
+                    }
                     TYPE_PING -> synchronized(out) {
                         // devolve na hora o mesmo carimbo de tempo
                         out.writeByte(TYPE_PONG)
@@ -606,6 +752,7 @@ class IntercomService : Service() {
             }
         } finally {
             active.set(false)
+            if (sessionOut === out) sessionOut = null
             closeQuietly(link.closeable)
             mic.join(1500)
             player.join(1500)
@@ -759,6 +906,7 @@ class IntercomService : Service() {
                 if (loud) hang = GATE_HANG_FRAMES else if (hang > 0) hang--
                 val open = testing || (!micMuted && (loud || hang > 0))
                 transmitting = open
+                speaking = testing || (!micMuted && rms >= gateThreshold)
 
                 sendPingIfNeeded()
                 // Se o Bluetooth está engasgado (ida e volta alta), não empilha mais áudio:
@@ -783,6 +931,7 @@ class IntercomService : Service() {
         } finally {
             active.set(false)
             transmitting = false
+            speaking = false
             micLevel = 0
             opened?.let { (r, fx) ->
                 try { r.stop() } catch (_: Exception) {}
@@ -815,28 +964,41 @@ class IntercomService : Service() {
             .setPerformanceMode(AudioTrack.PERFORMANCE_MODE_LOW_LATENCY)
             .build()
         val eq = Equalizer(rate)
-        var written = 0L
-        // Limite de som esperando para tocar. PRECISA ser maior que o reservatório do próprio
-        // celular: alguns (ex.: Samsung) só começam a tocar quando ele enche. Se o limite fosse
-        // menor, o app descartava tudo antes de encher e o celular ficava mudo (erro da 1.6 a 2.0.2).
-        val maxPending = max(frame * 6, track.bufferSizeInFrames + frame * 2)
+        val mix = ShortArray(frame)
+        val bufferMs = track.bufferSizeInFrames * 1000 / rate
+        var duck = 1f
+        var lastVoiceAt = 0L
         try {
             track.play()
+            // Toca SEM PARAR (silêncio quando não chega nada). A própria escrita no alto-falante
+            // marca o ritmo de 20 ms, e assim voz e música são misturadas no mesmo bloco.
             while (running && active.get()) {
-                val f = queue.poll(100, TimeUnit.MILLISECONDS) ?: continue
-                receivedFrames++
-                val played = track.playbackHeadPosition.toLong() and 0xFFFFFFFFL
-                val pending = (written - played).coerceAtLeast(0)
-                playbackDelayMs = ((pending + queue.size * frame) * 1000 / rate).toInt()
-                if (pending > maxPending) {
-                    // acumulou som demais: pula este bloco para alcançar o tempo real
-                    droppedFrames++
-                    continue
+                val voice = queue.poll()
+                val music = musicQueue.poll()
+                val now = System.currentTimeMillis()
+                if (voice != null) {
+                    receivedFrames++
+                    lastVoiceAt = now
+                    eq.update(eqBass, eqMid, eqTreble, eqVolume, eqVersion)
+                    eq.process(voice)
                 }
-                eq.update(eqBass, eqMid, eqTreble, eqVolume, eqVersion)
-                eq.process(f)
-                track.write(f, 0, f.size)
-                written += f.size
+                // Música abaixa (para ~25%) quando alguém fala
+                val talking = now - lastVoiceAt < 400 || speaking
+                val duckTarget = if (duckingEnabled && talking) 0.25f else 1f
+                val voiceGain = voiceVolume * 1.5f
+                val musicGain = musicVolume * 1.2f
+                for (i in 0 until frame) {
+                    duck += (duckTarget - duck) * 0.003f
+                    var sample = 0f
+                    if (voice != null && i < voice.size) sample += voice[i] * voiceGain
+                    if (music != null) {
+                        val j = if (rate == 8000) i * 2 else i
+                        if (j < music.size) sample += music[j] * musicGain * duck
+                    }
+                    mix[i] = sample.coerceIn(-32767f, 32767f).toInt().toShort()
+                }
+                playbackDelayMs = queue.size * 20 + bufferMs
+                track.write(mix, 0, frame)
             }
         } catch (_: Exception) {
         } finally {
@@ -850,11 +1012,6 @@ class IntercomService : Service() {
     private fun isHeadsetType(type: Int) =
         type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO || type == AudioDeviceInfo.TYPE_BLE_HEADSET
 
-    /**
-     * Manda microfone e som para o fone Bluetooth (modo ligação).
-     * Tenta por alguns segundos, porque o fone demora a aparecer depois que o modo ligação liga.
-     * Se não achar o fone, usa o ALTO-FALANTE do celular (para pelo menos dar para ouvir no teste).
-     */
     /** O som está MESMO no fone agora? (confere com o sistema, não confia só no pedido) */
     private fun isOnHeadset(): Boolean = try {
         if (Build.VERSION.SDK_INT >= 31) {

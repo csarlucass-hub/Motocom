@@ -31,6 +31,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <uses-feature android:name="android.hardware.bluetooth" android:required="true" />
@@ -39,9 +40,10 @@
 
     <application
         android:allowBackup="false"
-        android:icon="@drawable/ic_launcher"
-        android:label="MotoComm"
-        android:theme="@android:style/Theme.DeviceDefault">
+        android:icon="@drawable/ic_naty"
+        android:roundIcon="@drawable/ic_naty"
+        android:label="NatyCom"
+        android:theme="@style/NatyTheme">
 
         <activity
             android:name=".MainActivity"
@@ -56,6 +58,6 @@
         <service
             android:name=".IntercomService"
             android:exported="false"
-            android:foregroundServiceType="microphone|connectedDevice" />
+            android:foregroundServiceType="microphone|connectedDevice|mediaProjection" />
     </application>
 </manifest>

@@ -1,208 +1,214 @@
 <?xml version="1.0" encoding="utf-8"?>
-<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#111418">
+    android:background="@color/bg"
+    android:orientation="vertical">
 
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:orientation="vertical"
-        android:padding="20dp">
+    <FrameLayout android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1">
 
-        <TextView
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:text="🏍 MotoComm"
-            android:textColor="#FFFFFF"
-            android:textSize="30sp"
-            android:textStyle="bold" />
+        <ScrollView android:id="@+id/tabHome" android:layout_width="match_parent" android:layout_height="match_parent" android:fillViewport="true">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingTop="18dp" android:paddingBottom="24dp">
 
-        <TextView
-            android:id="@+id/status"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:background="#1E242B"
-            android:padding="16dp"
-            android:text="Desligado"
-            android:textColor="#CCCCCC"
-            android:textSize="20sp" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+                <ImageView android:layout_width="46dp" android:layout_height="46dp" android:src="@drawable/ic_naty" android:scaleType="centerCrop" android:contentDescription="Ícone NatyCom" />
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:layout_marginStart="12dp" android:orientation="vertical">
+                    <TextView android:id="@+id/tvTitle" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="NatyCom" android:textColor="@color/text" android:textSize="22sp" android:textStyle="bold" />
+                    <TextView android:id="@+id/tvVersion" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Naty Comunicador" android:textColor="@color/muted" android:textSize="12sp" />
+                </LinearLayout>
+                <TextView android:id="@+id/tvRole" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/bg_pill_pink" android:paddingStart="12dp" android:paddingEnd="12dp" android:paddingTop="6dp" android:paddingBottom="6dp" android:text="PILOTO" android:textColor="@color/bg" android:textSize="12sp" android:textStyle="bold" />
+            </LinearLayout>
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Conexão entre os celulares"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:background="@drawable/bg_card" android:orientation="vertical" android:gravity="center_horizontal" android:padding="20dp">
+                <LinearLayout android:id="@+id/statusRing" android:layout_width="170dp" android:layout_height="170dp" android:background="@drawable/bg_ring" android:orientation="vertical" android:gravity="center">
+                    <ImageView android:id="@+id/ivRingIcon" android:layout_width="34dp" android:layout_height="34dp" android:src="@drawable/ic_tab_home" android:contentDescription="@null" />
+                    <TextView android:id="@+id/tvBig" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="4dp" android:text="DESLIGADO" android:textColor="@color/text" android:textSize="20sp" android:textStyle="bold" android:letterSpacing="0.06" />
+                    <TextView android:id="@+id/tvBigSub" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="toque em conectar" android:textColor="@color/muted" android:textSize="12sp" />
+                </LinearLayout>
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:orientation="horizontal" android:gravity="center">
+                    <TextView android:id="@+id/chipMode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:background="@drawable/bg_chip" android:paddingStart="10dp" android:paddingEnd="10dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:text="Wi-Fi Direct" android:textColor="@color/text" android:textSize="12sp" />
+                    <TextView android:id="@+id/chipAudio" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:background="@drawable/bg_chip" android:paddingStart="10dp" android:paddingEnd="10dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:text="Fone: -" android:textColor="@color/text" android:textSize="12sp" />
+                    <TextView android:id="@+id/chipDelay" android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginStart="6dp" android:background="@drawable/bg_chip" android:paddingStart="10dp" android:paddingEnd="10dp" android:paddingTop="5dp" android:paddingBottom="5dp" android:text="Atraso -" android:textColor="@color/text" android:textSize="12sp" />
+                </LinearLayout>
+                <TextView android:id="@+id/tvStatus" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="10dp" android:gravity="center" android:text="" android:textColor="@color/muted" android:textSize="12sp" />
+            </LinearLayout>
 
-        <RadioGroup
-            android:id="@+id/modeGroup"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:orientation="vertical">
+            <LinearLayout android:id="@+id/codeCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="12dp" android:background="@drawable/bg_card" android:orientation="horizontal" android:gravity="center_vertical" android:paddingStart="16dp" android:paddingEnd="16dp" android:paddingTop="12dp" android:paddingBottom="12dp">
+                <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                    <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Seu código de piloto" android:textColor="@color/muted" android:textSize="12sp" />
+                    <TextView android:id="@+id/tvCode" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="000 000" android:textColor="@color/pink" android:textSize="24sp" android:textStyle="bold" android:letterSpacing="0.12" />
+                </LinearLayout>
+                <TextView android:id="@+id/tvCodeHint" android:layout_width="130dp" android:layout_height="wrap_content" android:gravity="end" android:text="A garupa digita só na primeira vez" android:textColor="@color/muted" android:textSize="12sp" />
+            </LinearLayout>
 
-            <RadioButton
-                android:id="@+id/rbWifi"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="#FFFFFF"
-                android:text="📶 Wi-Fi Direct (recomendado, menos atraso)"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:orientation="horizontal">
+                <TextView android:id="@+id/tvMic" android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Microfone" android:textColor="@color/text" android:textSize="13sp" android:textStyle="bold" />
+                <TextView android:id="@+id/tvRx" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="" android:textColor="@color/muted" android:textSize="13sp" />
+            </LinearLayout>
+            <ProgressBar android:id="@+id/level" style="@android:style/Widget.Material.ProgressBar.Horizontal" android:layout_width="match_parent" android:layout_height="10dp" android:layout_marginTop="8dp" android:max="2000" android:progressDrawable="@drawable/level_progress" />
 
-            <RadioButton
-                android:id="@+id/rbBt"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:buttonTint="#FFFFFF"
-                android:text="Bluetooth (modo antigo)"
-                android:textColor="#FFFFFF"
-                android:textSize="15sp" />
-        </RadioGroup>
+            <LinearLayout android:id="@+id/musicCard" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="14dp">
+                <TextView android:id="@+id/tvMusic" android:layout_width="match_parent" android:layout_height="wrap_content" android:text="Música compartilhada" android:textColor="@color/text" android:textSize="14sp" android:maxLines="2" android:ellipsize="end" />
+                <LinearLayout android:id="@+id/musicControls" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:orientation="horizontal">
+                    <Button android:id="@+id/btnPrev" android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp" android:background="@drawable/bg_btn_secondary" android:text="⏮" android:textColor="@color/text" android:textSize="16sp" android:stateListAnimator="@null" />
+                    <Button android:id="@+id/btnPlayPause" android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp" android:layout_marginStart="6dp" android:background="@drawable/bg_btn_primary" android:text="⏯" android:textColor="@color/bg" android:textSize="16sp" android:stateListAnimator="@null" />
+                    <Button android:id="@+id/btnNext" android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp" android:layout_marginStart="6dp" android:background="@drawable/bg_btn_secondary" android:text="⏭" android:textColor="@color/text" android:textSize="16sp" android:stateListAnimator="@null" />
+                    <Button android:id="@+id/btnMusicStop" android:layout_width="0dp" android:layout_weight="1" android:layout_height="44dp" android:layout_marginStart="6dp" android:background="@drawable/bg_btn_secondary" android:text="⏹" android:textColor="@color/text" android:textSize="16sp" android:stateListAnimator="@null" />
+                </LinearLayout>
+                <Button android:id="@+id/btnMusicStart" android:layout_width="match_parent" android:layout_height="44dp" android:layout_marginTop="8dp" android:background="@drawable/bg_btn_outline" android:text="🎵 Tocar música" android:textAllCaps="false" android:textColor="@color/pink" android:textSize="15sp" android:textStyle="bold" android:stateListAnimator="@null" />
+            </LinearLayout>
 
-        <TextView
-            android:id="@+id/codeText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:background="#1E242B"
-            android:padding="12dp"
-            android:text=""
-            android:textColor="#FFC107"
-            android:textSize="16sp" />
+                <Button android:id="@+id/btnHost" android:layout_width="match_parent" android:layout_height="58dp" android:layout_marginTop="16dp" android:background="@drawable/bg_btn_primary" android:text="PILOTO: AGUARDAR" android:textAllCaps="false" android:textColor="@color/bg" android:textSize="17sp" android:textStyle="bold" android:stateListAnimator="@null" />
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="12dp"
-            android:text="Piloto toca em AGUARDAR e a garupa em CONECTAR. Cada um com o seu fone conectado."
-            android:textColor="#9AA4AE"
-            android:textSize="14sp" />
+                <Button android:id="@+id/btnJoin" android:layout_width="match_parent" android:layout_height="58dp" android:layout_marginTop="10dp" android:background="@drawable/bg_btn_secondary" android:text="GARUPA: CONECTAR COM CÓDIGO" android:textAllCaps="false" android:textColor="@color/text" android:textSize="16sp" android:textStyle="bold" android:stateListAnimator="@null" />
 
-        <Button
-            android:id="@+id/btnHost"
-            android:layout_width="match_parent"
-            android:layout_height="80dp"
-            android:layout_marginTop="12dp"
-            android:backgroundTint="#2E7D32"
-            android:text="AGUARDAR CONEXÃO"
-            android:textSize="20sp" />
+                <Button android:id="@+id/btnStop" android:layout_width="match_parent" android:layout_height="58dp" android:layout_marginTop="16dp" android:background="@drawable/bg_btn_danger" android:text="DESCONECTAR" android:textAllCaps="false" android:textColor="@color/pink" android:textSize="17sp" android:textStyle="bold" android:stateListAnimator="@null" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnJoin"
-            android:layout_width="match_parent"
-            android:layout_height="80dp"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="#1565C0"
-            android:text="CONECTAR AO OUTRO CELULAR"
-            android:textSize="20sp" />
+                <Button android:id="@+id/btnMute" android:layout_width="0dp" android:layout_weight="1" android:layout_height="52dp" android:layout_marginTop="10dp" android:background="@drawable/bg_btn_secondary" android:text="Mudo" android:textAllCaps="false" android:textColor="@color/text" android:textSize="15sp" android:textStyle="bold" android:stateListAnimator="@null" />
 
-        <LinearLayout
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:orientation="horizontal">
-
-            <Button
-                android:id="@+id/btnMute"
-                android:layout_width="0dp"
-                android:layout_height="72dp"
-                android:layout_marginEnd="4dp"
-                android:layout_weight="1"
-                android:backgroundTint="#F9A825"
-                android:text="MUDO"
-                android:textSize="18sp" />
-
-            <Button
-                android:id="@+id/btnStop"
-                android:layout_width="0dp"
-                android:layout_height="72dp"
-                android:layout_marginStart="4dp"
-                android:layout_weight="1"
-                android:backgroundTint="#C62828"
-                android:text="DESLIGAR"
-                android:textSize="18sp" />
+                <Button android:id="@+id/btnTest" android:layout_width="0dp" android:layout_weight="1" android:layout_height="52dp" android:layout_marginTop="10dp" android:layout_marginStart="10dp" android:background="@drawable/bg_btn_secondary" android:text="Bipe de teste" android:textAllCaps="false" android:textColor="@color/text" android:textSize="15sp" android:textStyle="bold" android:stateListAnimator="@null" />
+            </LinearLayout>
+            <TextView android:id="@+id/tvDiag" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:text="" android:textColor="#71717A" android:textSize="11sp" />
         </LinearLayout>
+        </ScrollView>
 
-        <Button
-            android:id="@+id/btnTest"
-            android:layout_width="match_parent"
-            android:layout_height="72dp"
-            android:layout_marginTop="8dp"
-            android:backgroundTint="#6A1B9A"
-            android:text="🔔 MANDAR BIPE DE TESTE"
-            android:textSize="18sp" />
+        <ScrollView android:id="@+id/tabEq" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingTop="20dp" android:paddingBottom="24dp">
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+                <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Equalizador" android:textColor="@color/text" android:textSize="26sp" android:textStyle="bold" />
+                <Button android:id="@+id/btnEqReset" android:layout_width="wrap_content" android:layout_height="38dp" android:minWidth="0dp" android:minHeight="0dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:background="@drawable/bg_btn_secondary" android:text="Zerar" android:textAllCaps="false" android:textColor="@color/muted" android:textSize="13sp" android:stateListAnimator="@null" />
+            </LinearLayout>
 
-        <TextView
-            android:id="@+id/levelText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Microfone"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="MIXER" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
 
-        <ProgressBar
-            android:id="@+id/level"
-            style="@android:style/Widget.Material.ProgressBar.Horizontal"
-            android:layout_width="match_parent"
-            android:layout_height="24dp"
-            android:layout_marginTop="6dp"
-            android:max="4000" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="16dp">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Barra forte = sua voz · barra fraca = limite do filtro"
-            android:textColor="#9AA4AE"
-            android:textSize="12sp" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Voz da outra pessoa" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvVoiceVol" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="80%" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekVoice" android:layout_width="match_parent" android:layout_height="36dp" android:max="100" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
 
-        <TextView
-            android:id="@+id/filterText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Filtro de vento/ruído"
-            android:textColor="#FFFFFF"
-            android:textSize="16sp" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Música e sons do celular" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvMusicVol" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="50%" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekMusic" android:layout_width="match_parent" android:layout_height="36dp" android:max="100" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
 
-        <SeekBar
-            android:id="@+id/filter"
-            android:layout_width="match_parent"
-            android:layout_height="40dp"
-            android:max="100" />
+            </LinearLayout>
+            <HorizontalScrollView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:scrollbars="none">
+            <LinearLayout android:layout_width="wrap_content" android:layout_height="wrap_content" android:orientation="horizontal">
 
-        <TextView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:text="Se o vento ficar abrindo o microfone, aumente. Se cortar sua voz, diminua."
-            android:textColor="#9AA4AE"
-            android:textSize="12sp" />
+                <Button android:id="@+id/presetVoz" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_btn_secondary" android:paddingStart="14dp" android:paddingEnd="14dp" android:minWidth="0dp" android:minHeight="0dp" android:text="Voz clara" android:textAllCaps="false" android:textColor="@color/text" android:textSize="13sp" android:stateListAnimator="@null" />
+                <Button android:id="@+id/presetVento" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_btn_secondary" android:paddingStart="14dp" android:paddingEnd="14dp" android:minWidth="0dp" android:minHeight="0dp" android:text="Vento forte" android:textAllCaps="false" android:textColor="@color/text" android:textSize="13sp" android:stateListAnimator="@null" />
+                <Button android:id="@+id/presetGraves" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_btn_secondary" android:paddingStart="14dp" android:paddingEnd="14dp" android:minWidth="0dp" android:minHeight="0dp" android:text="Mais graves" android:textAllCaps="false" android:textColor="@color/text" android:textSize="13sp" android:stateListAnimator="@null" />
+                <Button android:id="@+id/presetMusica" android:layout_width="wrap_content" android:layout_height="40dp" android:layout_marginEnd="8dp" android:background="@drawable/bg_btn_secondary" android:paddingStart="14dp" android:paddingEnd="14dp" android:minWidth="0dp" android:minHeight="0dp" android:text="Música" android:textAllCaps="false" android:textColor="@color/text" android:textSize="13sp" android:stateListAnimator="@null" />
+            </LinearLayout>
+            </HorizontalScrollView>
 
-        <CheckBox
-            android:id="@+id/economy"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:buttonTint="#FFFFFF"
-            android:text="Modo econômico (use se o áudio picotar)"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp" />
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="TOM DO SOM QUE VOCÊ OUVE" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
 
-        <Button
-            android:id="@+id/btnBattery"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="24dp"
-            android:text="Otimização de bateria" />
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="16dp">
 
-        <Button
-            android:id="@+id/btnPair"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="8dp"
-            android:text="Configurações de Bluetooth (fone)" />
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Graves" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvBass" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 dB" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekBass" android:layout_width="match_parent" android:layout_height="36dp" android:max="24" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Médios (voz)" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvMid" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 dB" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekMid" android:layout_width="match_parent" android:layout_height="36dp" android:max="24" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Agudos" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvTreble" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 dB" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekTreble" android:layout_width="match_parent" android:layout_height="36dp" android:max="24" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Volume extra" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvBoost" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 dB" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekBoost" android:layout_width="match_parent" android:layout_height="36dp" android:max="18" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+            </LinearLayout>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="MEU MICROFONE E MÚSICA" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="16dp">
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Ganho do meu microfone" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvMicGain" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="0 dB" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekMicGain" android:layout_width="match_parent" android:layout_height="36dp" android:max="24" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+                <Switch android:id="@+id/swDuck" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="Abaixar a música quando alguém falar" android:textColor="@color/text" android:textSize="15sp" android:thumbTint="@color/switch_thumb" android:trackTint="@color/switch_track" />
+
+            </LinearLayout>
+        </LinearLayout>
+        </ScrollView>
+
+        <ScrollView android:id="@+id/tabSettings" android:layout_width="match_parent" android:layout_height="match_parent" android:visibility="gone">
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="vertical" android:paddingStart="20dp" android:paddingEnd="20dp" android:paddingTop="20dp" android:paddingBottom="24dp">
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Configurações" android:textColor="@color/text" android:textSize="26sp" android:textStyle="bold" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="CONEXÃO ENTRE OS CELULARES" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
+            <RadioGroup android:id="@+id/modeGroup" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="8dp" android:background="@drawable/bg_segment" android:orientation="horizontal" android:padding="4dp">
+                <RadioButton android:id="@+id/rbWifi" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:button="@null" android:background="@drawable/seg_item" android:gravity="center" android:text="Wi-Fi Direct" android:textColor="@color/seg_text" android:textSize="14sp" android:textStyle="bold" />
+                <RadioButton android:id="@+id/rbBt" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:button="@null" android:background="@drawable/seg_item" android:gravity="center" android:text="Bluetooth" android:textColor="@color/seg_text" android:textSize="14sp" android:textStyle="bold" />
+            </RadioGroup>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="MICROFONE" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="16dp">
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:gravity="center_vertical">
+                    <LinearLayout android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:orientation="vertical">
+                        <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="Calibrar voz e ruído" android:textColor="@color/text" android:textSize="15sp" />
+                        <TextView android:id="@+id/tvCalib" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="3 s em silêncio, 3 s falando" android:textColor="@color/muted" android:textSize="12sp" />
+                    </LinearLayout>
+                    <Button android:id="@+id/btnCalibrate" android:layout_width="wrap_content" android:layout_height="42dp" android:minWidth="0dp" android:minHeight="0dp" android:paddingStart="16dp" android:paddingEnd="16dp" android:background="@drawable/bg_btn_outline" android:text="Calibrar" android:textAllCaps="false" android:textColor="@color/pink" android:textSize="14sp" android:textStyle="bold" android:stateListAnimator="@null" />
+                </LinearLayout>
+
+                <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:orientation="horizontal" android:layout_marginTop="10dp">
+                    <TextView android:layout_width="0dp" android:layout_height="wrap_content" android:layout_weight="1" android:text="Filtro de vento" android:textColor="@color/text" android:textSize="15sp" />
+                    <TextView android:id="@+id/tvFilter" android:layout_width="wrap_content" android:layout_height="wrap_content" android:text="10%" android:textColor="@color/pink" android:textSize="14sp" />
+                </LinearLayout>
+                <SeekBar android:id="@+id/seekFilter" android:layout_width="match_parent" android:layout_height="36dp" android:max="100" android:progressDrawable="@drawable/seek_progress" android:thumb="@drawable/seek_thumb" android:splitTrack="false" android:minHeight="8dp" android:maxHeight="8dp" android:paddingStart="11dp" android:paddingEnd="11dp" />
+
+                <Switch android:id="@+id/swAlwaysOpen" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="Microfone sempre aberto" android:textColor="@color/text" android:textSize="15sp" android:thumbTint="@color/switch_thumb" android:trackTint="@color/switch_track" />
+
+            </LinearLayout>
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="MÚSICA COMPARTILHADA" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
+            <RadioGroup android:id="@+id/musicGroup" android:layout_width="match_parent" android:layout_height="52dp" android:layout_marginTop="8dp" android:background="@drawable/bg_segment" android:orientation="horizontal" android:padding="4dp">
+                <RadioButton android:id="@+id/rbMusicFiles" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:button="@null" android:background="@drawable/seg_item" android:gravity="center" android:text="Player do app" android:textColor="@color/seg_text" android:textSize="14sp" android:textStyle="bold" />
+                <RadioButton android:id="@+id/rbMusicCapture" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:button="@null" android:background="@drawable/seg_item" android:gravity="center" android:text="Som do celular" android:textColor="@color/seg_text" android:textSize="14sp" android:textStyle="bold" />
+            </RadioGroup>
+            <TextView android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="6dp" android:text="Player do app: músicas salvas no celular. Som do celular: Spotify, YouTube Music etc. (o Android pede autorização a cada vez)." android:textColor="@color/muted" android:textSize="12sp" />
+
+            <TextView android:layout_width="wrap_content" android:layout_height="wrap_content" android:layout_marginTop="16dp" android:text="SISTEMA" android:textColor="@color/pink" android:textSize="12sp" android:textStyle="bold" android:letterSpacing="0.12" />
+
+            <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="8dp" android:background="@drawable/bg_card" android:orientation="vertical" android:padding="16dp">
+                <Button android:id="@+id/btnBattery" android:layout_width="match_parent" android:layout_height="48dp" android:background="@null" android:gravity="center_vertical|start" android:text="Otimização de bateria" android:textAllCaps="false" android:textColor="@color/text" android:textSize="15sp" android:stateListAnimator="@null" />
+
+                <Switch android:id="@+id/swEconomy" android:layout_width="match_parent" android:layout_height="48dp" android:layout_marginTop="6dp" android:text="Modo econômico (Bluetooth picotando)" android:textColor="@color/text" android:textSize="15sp" android:thumbTint="@color/switch_thumb" android:trackTint="@color/switch_track" />
+                <Button android:id="@+id/btnPair" android:layout_width="match_parent" android:layout_height="48dp" android:background="@null" android:gravity="center_vertical|start" android:text="Bluetooth do fone  ›" android:textAllCaps="false" android:textColor="@color/text" android:textSize="15sp" android:stateListAnimator="@null" />
+
+            </LinearLayout>
+            <TextView android:id="@+id/tvAbout" android:layout_width="match_parent" android:layout_height="wrap_content" android:layout_marginTop="14dp" android:text="" android:textColor="#71717A" android:textSize="12sp" />
+        </LinearLayout>
+        </ScrollView>
+    </FrameLayout>
+
+    <LinearLayout android:layout_width="match_parent" android:layout_height="72dp" android:background="@drawable/bg_nav" android:orientation="horizontal">
+
+        <TextView android:id="@+id/navHome" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:paddingTop="10dp" android:drawableTop="@drawable/ic_tab_home" android:drawablePadding="4dp" android:text="Início" android:textColor="@color/muted" android:textSize="12sp" android:clickable="true" android:focusable="true" android:background="?android:attr/selectableItemBackground" />
+        <TextView android:id="@+id/navEq" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:paddingTop="10dp" android:drawableTop="@drawable/ic_tab_eq" android:drawablePadding="4dp" android:text="Equalizador" android:textColor="@color/muted" android:textSize="12sp" android:clickable="true" android:focusable="true" android:background="?android:attr/selectableItemBackground" />
+        <TextView android:id="@+id/navSettings" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1" android:gravity="center" android:paddingTop="10dp" android:drawableTop="@drawable/ic_tab_settings" android:drawablePadding="4dp" android:text="Ajustes" android:textColor="@color/muted" android:textSize="12sp" android:clickable="true" android:focusable="true" android:background="?android:attr/selectableItemBackground" />
     </LinearLayout>
-</ScrollView>
+</LinearLayout>
