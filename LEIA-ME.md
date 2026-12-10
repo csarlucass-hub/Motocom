@@ -1,10 +1,24 @@
-# MotoComm: intercomunicador Bluetooth para moto
+# MotoComm 2.0: intercomunicador para moto
 
-App Android para conversar com a garupa. Cada pessoa usa o próprio celular e o próprio fone, e os dois celulares se falam direto por Bluetooth, sem internet e sem gastar dados.
+App Android para conversar com a garupa. Cada pessoa usa o próprio celular e o próprio fone. Os dois celulares se falam direto por **Wi-Fi Direct**, uma rede só entre os dois, sem roteador, sem internet e sem gastar dados. O Bluetooth fica só para o fone.
 
 ```
-Fone do piloto ↔ Celular do piloto ⟷ Bluetooth ⟷ Celular da garupa ↔ Fone da garupa
+Fone do piloto ↔(BT) Celular do piloto ⟷ Wi-Fi Direct ⟷ Celular da garupa (BT)↔ Fone da garupa
 ```
+
+## Novidades da versão 2.0
+
+- Conexão por **Wi-Fi Direct** (padrão): menos atraso, porque o Bluetooth não precisa dividir o rádio entre o fone e o outro celular.
+- **Código de 6 dígitos**: o piloto vê o código na tela e a garupa digita uma vez só. Não precisa mais parear os celulares.
+- Botão para **desligar a otimização de bateria** direto no app.
+- O modo **Bluetooth** antigo continua disponível como reserva.
+
+## Usar no modo Wi-Fi Direct (recomendado)
+
+1. Nos dois celulares: **Wi-Fi ligado** (não precisa conectar em rede nenhuma) e cada fone conectado no seu celular.
+2. **Piloto:** toca em **PILOTO: AGUARDAR**. O código aparece na tela.
+3. **Garupa:** toca em **GARUPA: CONECTAR COM CÓDIGO** e digita o código (só na primeira vez; depois ele já vem preenchido).
+4. Bipe nos dois e tela verde = conectado.
 
 ## O que o app faz
 

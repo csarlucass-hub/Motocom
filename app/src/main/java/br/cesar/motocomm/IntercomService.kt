@@ -13,6 +13,8 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.p2p.WifiP2pConfig
+import android.net.wifi.p2p.WifiP2pManager
 import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioFormat
@@ -28,12 +30,20 @@ import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
 import java.io.BufferedInputStream
+import java.io.Closeable
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.io.BufferedOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
 import java.io.IOException
 import java.util.UUID
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
@@ -44,7 +54,7 @@ import kotlin.math.sqrt
 
 /**
  * Serviço que fica rodando com a tela apagada:
- *  - liga os dois celulares por Bluetooth (RFCOMM)
+ *  - liga os dois celulares por Wi-Fi Direct (padrão) ou Bluetooth (reserva)
  *  - capta a voz pelo microfone do fone e manda para o outro celular
  *  - toca no fone a voz que chega do outro celular
  *  - reconecta sozinho se a conexão cair
@@ -57,6 +67,17 @@ class IntercomService : Service() {
         const val ACTION_JOIN = "br.cesar.motocomm.JOIN"
         const val ACTION_STOP = "br.cesar.motocomm.STOP"
         const val EXTRA_ADDRESS = "address"
+        const val EXTRA_CODE = "code"
+        const val EXTRA_MODE = "mode"
+        const val MODE_WIFI = "wifi"
+        const val MODE_BT = "bt"
+
+        /** Porta usada na rede Wi-Fi Direct entre os dois celulares. */
+        private const val WIFI_PORT = 50505
+        /** No Android, o celular que cria a rede Wi-Fi Direct sempre fica com este endereço. */
+        private const val GROUP_OWNER_IP = "192.168.49.1"
+
+        fun formatCode(code: String) = if (code.length == 6) code.substring(0, 3) + " " + code.substring(3) else code
 
         /** Identificador do app no Bluetooth (igual nos dois celulares). */
         val SERVICE_UUID: UUID = UUID.fromString("8f3c1a52-6b7e-4d2a-9c1f-3e5b7a9d0c11")
@@ -75,7 +96,7 @@ class IntercomService : Service() {
 
         // Estado lido pela tela (MainActivity)
         /** Número da versão: aparece no topo do app. */
-        const val VERSION = "1.6"
+        const val VERSION = "2.0"
 
         @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
@@ -128,8 +149,18 @@ class IntercomService : Service() {
     private var tone: ToneGenerator? = null
 
     @Volatile private var serverSockets: List<BluetoothServerSocket> = emptyList()
-    @Volatile private var socket: BluetoothSocket? = null
-    private var worker: Thread? = null
+    @Volatile private var socket: Closeable? = null
+    @Volatile private var tcpServer: ServerSocket? = null
+
+    // Wi-Fi Direct
+    private var p2p: WifiP2pManager? = null
+    private var p2pChannel: WifiP2pManager.Channel? = null
+    @Volatile private var groupReady = false
+    @Volatile private var p2pJoined = false
+
+    /** Uma conexão pronta com o outro celular, seja por Wi-Fi ou Bluetooth. */
+    private class Link(val input: InputStream, val output: OutputStream, val peerName: String, val closeable: Closeable)
+    @Volatile private var worker: Thread? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -151,7 +182,12 @@ class IntercomService : Service() {
             ACTION_HOST, ACTION_JOIN -> {
                 goForeground()
                 stopEverything()
-                startEverything(intent.action == ACTION_HOST, intent.getStringExtra(EXTRA_ADDRESS))
+                startEverything(
+                    host = intent.action == ACTION_HOST,
+                    address = intent.getStringExtra(EXTRA_ADDRESS),
+                    code = intent.getStringExtra(EXTRA_CODE) ?: "",
+                    mode = intent.getStringExtra(EXTRA_MODE) ?: MODE_WIFI
+                )
             }
         }
         return START_NOT_STICKY
@@ -164,38 +200,53 @@ class IntercomService : Service() {
 
     // ---------------------------------------------------------------- ciclo
 
-    private fun startEverything(host: Boolean, address: String?) {
+    private fun startEverything(host: Boolean, address: String?, code: String, mode: String) {
         running = true
         wakeLock = (getSystemService(Context.POWER_SERVICE) as PowerManager)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motocomm:intercom")
             .apply { acquire() }
         tone = try { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) } catch (e: Exception) { null }
 
-        worker = thread(name = "conexao") {
-            while (running) {
+        val t = thread(start = false, name = "conexao") {
+            while (alive()) {
+                var mine: Closeable? = null
                 try {
-                    val s = if (host) waitForPeer() else connectToPeer(address) ?: continue
-                    socket = s
-                    runSession(s)
+                    val link = when {
+                        mode == MODE_WIFI && host -> wifiAccept(code)
+                        mode == MODE_WIFI -> wifiConnect(code)
+                        host -> btAccept()
+                        else -> btConnect(address)
+                    } ?: continue
+                    mine = link.closeable
+                    socket = mine
+                    runSession(link)
                 } catch (e: Exception) {
-                    if (running) {
+                    if (alive()) {
                         setStatus(
                             (if (connected) "Conexão perdida" else "Erro: ${e.message ?: e.javaClass.simpleName}") +
                                 ". Tentando de novo…"
                         )
                     }
                 } finally {
-                    closeQuietly(socket)
-                    socket = null
-                    if (connected) {
+                    closeQuietly(mine)
+                    if (socket === mine) socket = null
+                    if (connected && mine != null) {
                         connected = false
                         beep(false)
                     }
                 }
-                if (running) sleep(1500)
+                if (alive()) sleep(1500)
             }
         }
+        worker = t // precisa ser antes do start(), senão alive() falha no começo
+        t.start()
     }
+
+    /**
+     * True só para a thread de conexão atual. Se o usuário apertar AGUARDAR/CONECTAR de novo,
+     * a thread antiga percebe que foi substituída e para sozinha.
+     */
+    private fun alive() = running && Thread.currentThread() === worker
 
     private fun stopEverything() {
         running = false
@@ -203,6 +254,16 @@ class IntercomService : Service() {
         serverSockets = emptyList()
         closeQuietly(socket)
         socket = null
+        closeQuietly(tcpServer)
+        tcpServer = null
+        // Desfaz a rede Wi-Fi Direct (sem esperar resposta: estamos na thread principal)
+        try {
+            val m = p2p
+            val c = p2pChannel
+            if (m != null && c != null && (groupReady || p2pJoined)) m.removeGroup(c, null)
+        } catch (_: Exception) {}
+        groupReady = false
+        p2pJoined = false
         worker?.join(2000)
         worker = null
         releaseAudioRoute()
@@ -216,8 +277,19 @@ class IntercomService : Service() {
         setStatus("Desligado (versão $VERSION)")
     }
 
-    /** Lado "piloto": abre a porta e espera o outro celular conectar. */
-    private fun waitForPeer(): BluetoothSocket {
+    /** Bluetooth, lado "piloto": abre a porta e espera o outro celular conectar. */
+    private fun btAccept(): Link {
+        val s = btWaitForPeer()
+        return Link(s.inputStream, s.outputStream, s.remoteDevice.name ?: "o outro celular", s)
+    }
+
+    /** Bluetooth, lado "garupa". */
+    private fun btConnect(address: String?): Link? {
+        val s = btConnectToPeer(address) ?: return null
+        return Link(s.inputStream, s.outputStream, s.remoteDevice.name ?: "o outro celular", s)
+    }
+
+    private fun btWaitForPeer(): BluetoothSocket {
         val a = adapter ?: throw IOException("Bluetooth indisponível")
         // Abre duas "portas": uma segura (pareada) e uma aberta. A primeira que conectar vale.
         val secure = a.listenUsingRfcommWithServiceRecord("MotoComm", SERVICE_UUID)
@@ -251,7 +323,7 @@ class IntercomService : Service() {
     }
 
     /** Lado "garupa": tenta conectar no celular escolhido (modo seguro, depois aberto). */
-    private fun connectToPeer(address: String?): BluetoothSocket? {
+    private fun btConnectToPeer(address: String?): BluetoothSocket? {
         val a = adapter ?: throw IOException("Bluetooth indisponível")
         val device = a.getRemoteDevice(address ?: throw IOException("Nenhum celular escolhido"))
         val name = device.name ?: "o outro celular"
@@ -281,11 +353,149 @@ class IntercomService : Service() {
         return null
     }
 
+    // ---------------------------------------------------------------- Wi-Fi Direct
+    //
+    // O piloto cria uma rede Wi-Fi Direct cujo nome e senha saem do código de 6 dígitos.
+    // A garupa, sabendo o código, entra direto nessa rede (sem procurar, sem janela de confirmação).
+    // Depois os dois conversam por uma conexão TCP comum dentro dessa rede.
+    // Não usa roteador nem internet: a rede existe só entre os dois celulares.
+
+    private fun groupName(code: String) = "DIRECT-MC-MotoComm$code"
+    private fun groupPass(code: String) = "MotoComm-$code-garupa"
+
+    private fun p2pInit(): Pair<WifiP2pManager, WifiP2pManager.Channel> {
+        if (Build.VERSION.SDK_INT < 29) throw IOException("O modo Wi-Fi precisa de Android 10 ou mais novo")
+        val m = p2p ?: (getSystemService(Context.WIFI_P2P_SERVICE) as? WifiP2pManager
+            ?: throw IOException("Este celular não tem Wi-Fi Direct")).also { p2p = it }
+        val c = p2pChannel ?: (m.initialize(this, mainLooper, null)
+            ?: throw IOException("Não consegui iniciar o Wi-Fi Direct. O Wi-Fi está ligado?")).also { p2pChannel = it }
+        return m to c
+    }
+
+    private fun p2pConfig(code: String): WifiP2pConfig =
+        WifiP2pConfig.Builder()
+            .setNetworkName(groupName(code))
+            .setPassphrase(groupPass(code))
+            .setGroupOperatingBand(WifiP2pConfig.GROUP_OWNER_BAND_AUTO)
+            .build()
+
+    /** Chama uma função do Wi-Fi Direct e espera a resposta. Devolve null se deu certo, ou o erro. */
+    private fun p2pCall(block: (WifiP2pManager.ActionListener) -> Unit): String? {
+        val latch = CountDownLatch(1)
+        var error: String? = "o Wi-Fi Direct não respondeu"
+        try {
+            block(object : WifiP2pManager.ActionListener {
+                override fun onSuccess() {
+                    error = null
+                    latch.countDown()
+                }
+
+                override fun onFailure(reason: Int) {
+                    error = when (reason) {
+                        WifiP2pManager.P2P_UNSUPPORTED -> "Wi-Fi Direct não suportado"
+                        WifiP2pManager.BUSY -> "Wi-Fi ocupado, tente de novo"
+                        else -> "erro interno ($reason). O Wi-Fi está ligado?"
+                    }
+                    latch.countDown()
+                }
+            })
+        } catch (e: SecurityException) {
+            return "falta a permissão de Dispositivos por perto"
+        }
+        latch.await(10, TimeUnit.SECONDS)
+        return error
+    }
+
+    /** Endereço do piloto na rede Wi-Fi Direct, se a rede já estiver formada. */
+    private fun p2pOwnerAddress(m: WifiP2pManager, c: WifiP2pManager.Channel): InetAddress? {
+        val latch = CountDownLatch(1)
+        var address: InetAddress? = null
+        try {
+            m.requestConnectionInfo(c) { info ->
+                if (info != null && info.groupFormed) address = info.groupOwnerAddress
+                latch.countDown()
+            }
+        } catch (_: Exception) {
+            return null
+        }
+        latch.await(3, TimeUnit.SECONDS)
+        return address
+    }
+
+    /** Wi-Fi, lado "piloto": cria a rede e espera a garupa. */
+    private fun wifiAccept(code: String): Link {
+        if (code.length != 6) throw IOException("Código inválido")
+        if (!groupReady) {
+            setStatus("Criando a rede Wi-Fi Direct…")
+            val (m, c) = p2pInit()
+            p2pCall { m.removeGroup(c, it) } // limpa uma rede antiga, se houver
+            sleep(700)
+            if (!alive()) throw IOException("parado")
+            val err = p2pCall { m.createGroup(c, p2pConfig(code), it) }
+            if (!alive()) throw IOException("parado")
+            if (err != null) throw IOException("não consegui criar a rede Wi-Fi Direct: $err")
+            groupReady = true
+        }
+        val server = tcpServer ?: ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(WIFI_PORT))
+        }.also { tcpServer = it }
+
+        setStatus("Aguardando a garupa conectar…\nCódigo do piloto: ${formatCode(code)}")
+        val s = server.accept()
+        s.tcpNoDelay = true // manda cada pedacinho de voz na hora, sem juntar
+        return Link(s.getInputStream(), s.getOutputStream(), "a garupa (Wi-Fi Direct)", s)
+    }
+
+    /** Wi-Fi, lado "garupa": entra na rede do piloto pelo código e conecta. */
+    private fun wifiConnect(code: String): Link? {
+        if (code.length != 6) throw IOException("Digite o código de 6 dígitos do piloto")
+        val (m, c) = p2pInit()
+        if (!p2pJoined) {
+            setStatus("Procurando o piloto (código ${formatCode(code)})…")
+            p2pCall { m.removeGroup(c, it) }
+            sleep(500)
+            if (!alive()) return null
+            val err = p2pCall { m.connect(c, p2pConfig(code), it) }
+            if (!alive()) return null
+            if (err != null) {
+                setStatus("Wi-Fi Direct: $err\nTentando de novo…")
+                sleep(3000)
+                return null
+            }
+            p2pJoined = true
+        }
+
+        // A rede leva alguns segundos para formar. Tenta conectar por até 25 s.
+        val deadline = System.currentTimeMillis() + 25_000
+        var lastError = ""
+        while (alive() && System.currentTimeMillis() < deadline) {
+            val target = p2pOwnerAddress(m, c) ?: InetAddress.getByName(GROUP_OWNER_IP)
+            val s = Socket()
+            try {
+                s.connect(InetSocketAddress(target, WIFI_PORT), 2000)
+                s.tcpNoDelay = true
+                return Link(s.getInputStream(), s.getOutputStream(), "o piloto (Wi-Fi Direct)", s)
+            } catch (e: IOException) {
+                closeQuietly(s)
+                lastError = e.message ?: e.javaClass.simpleName
+                sleep(1000)
+            }
+        }
+        p2pJoined = false // na próxima volta refaz a entrada na rede
+        setStatus(
+            "Não achei o piloto ($lastError).\n" +
+                "Confira o código e se o piloto está em AGUARDAR. Tentando de novo…"
+        )
+        sleep(2000)
+        return null
+    }
+
     // ---------------------------------------------------------------- sessão
 
-    private fun runSession(s: BluetoothSocket) {
-        val out = DataOutputStream(BufferedOutputStream(s.outputStream, 4096))
-        val inp = DataInputStream(BufferedInputStream(s.inputStream, 8192))
+    private fun runSession(link: Link) {
+        val out = DataOutputStream(BufferedOutputStream(link.output, 4096))
+        val inp = DataInputStream(BufferedInputStream(link.input, 8192))
         val myRate = if (economyMode) 8000 else 16000
 
         // Apresentação: confere se o outro lado é o MotoComm e combina a taxa de áudio
@@ -300,7 +510,7 @@ class IntercomService : Service() {
         val peerRate = inp.readInt()
         if (peerRate != 8000 && peerRate != 16000) throw IOException("Taxa de áudio inválida")
 
-        val peerName = s.remoteDevice.name ?: "o outro celular"
+        val peerName = link.peerName
         connected = true
         setStatus("Conectado com $peerName\nProcurando o fone…")
         val headset = routeAudioToHeadset()
@@ -360,7 +570,7 @@ class IntercomService : Service() {
             }
         } finally {
             active.set(false)
-            closeQuietly(s)
+            closeQuietly(link.closeable)
             mic.join(1500)
             player.join(1500)
             transmitting = false

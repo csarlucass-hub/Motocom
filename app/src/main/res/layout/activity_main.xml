@@ -33,7 +33,51 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="Um celular aperta AGUARDAR e o outro aperta CONECTAR. Cada um com o seu fone conectado."
+            android:text="Conexão entre os celulares"
+            android:textColor="#FFFFFF"
+            android:textSize="16sp" />
+
+        <RadioGroup
+            android:id="@+id/modeGroup"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <RadioButton
+                android:id="@+id/rbWifi"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#FFFFFF"
+                android:text="📶 Wi-Fi Direct (recomendado, menos atraso)"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+
+            <RadioButton
+                android:id="@+id/rbBt"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:buttonTint="#FFFFFF"
+                android:text="Bluetooth (modo antigo)"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp" />
+        </RadioGroup>
+
+        <TextView
+            android:id="@+id/codeText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:background="#1E242B"
+            android:padding="12dp"
+            android:text=""
+            android:textColor="#FFC107"
+            android:textSize="16sp" />
+
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="Piloto toca em AGUARDAR e a garupa em CONECTAR. Cada um com o seu fone conectado."
             android:textColor="#9AA4AE"
             android:textSize="14sp" />
 
@@ -81,6 +125,15 @@
                 android:text="DESLIGAR"
                 android:textSize="18sp" />
         </LinearLayout>
+
+        <Button
+            android:id="@+id/btnTest"
+            android:layout_width="match_parent"
+            android:layout_height="72dp"
+            android:layout_marginTop="8dp"
+            android:backgroundTint="#6A1B9A"
+            android:text="🔔 MANDAR BIPE DE TESTE"
+            android:textSize="18sp" />
 
         <TextView
             android:id="@+id/levelText"
@@ -139,10 +192,17 @@
             android:textSize="15sp" />
 
         <Button
+            android:id="@+id/btnBattery"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
+            android:text="Otimização de bateria" />
+
+        <Button
             android:id="@+id/btnPair"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
-            android:text="Abrir configurações de Bluetooth" />
+            android:layout_marginTop="8dp"
+            android:text="Configurações de Bluetooth (fone)" />
     </LinearLayout>
 </ScrollView>

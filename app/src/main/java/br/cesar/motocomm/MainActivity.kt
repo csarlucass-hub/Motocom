@@ -12,6 +12,13 @@ import android.content.SharedPreferences
 import android.content.res.ColorStateList
 import android.content.pm.PackageManager
 import android.graphics.Color
+import android.net.Uri
+import android.net.wifi.WifiManager
+import android.os.PowerManager
+import android.text.InputFilter
+import android.text.InputType
+import android.widget.EditText
+import android.widget.RadioButton
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
@@ -34,6 +41,25 @@ class MainActivity : Activity() {
     private lateinit var levelText: TextView
     private lateinit var muteButton: Button
     private lateinit var filterText: TextView
+    private lateinit var codeText: TextView
+    private lateinit var batteryButton: Button
+    private lateinit var hostButton: Button
+    private lateinit var joinButton: Button
+
+    /** Modo de conexão escolhido: Wi-Fi Direct (padrão) ou Bluetooth. */
+    private val mode: String
+        get() = if (Build.VERSION.SDK_INT >= 29) prefs.getString("modo", IntercomService.MODE_WIFI)!!
+        else IntercomService.MODE_BT
+
+    /** Código de 6 dígitos deste celular quando ele é o piloto (gerado uma vez). */
+    private val myCode: String
+        get() {
+            val saved = prefs.getString("meuCodigo", null)
+            if (saved != null && saved.length == 6) return saved
+            val fresh = (100000 + java.util.Random().nextInt(900000)).toString()
+            prefs.edit().putString("meuCodigo", fresh).apply()
+            return fresh
+        }
 
     private val handler = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
@@ -59,35 +85,46 @@ class MainActivity : Activity() {
         filterText = findViewById(R.id.filterText)
         levelBar.max = 2000
 
-        // Botão de bipe de teste (logo abaixo de MUDO / DESLIGAR)
-        val row = muteButton.parent as LinearLayout
-        val column = row.parent as LinearLayout
-        val density = resources.displayMetrics.density
-        val testButton = Button(this).apply {
-            text = "🔔 MANDAR BIPE DE TESTE"
-            textSize = 18f
-            backgroundTintList = ColorStateList.valueOf(Color.rgb(106, 27, 154))
-            setOnClickListener {
-                if (IntercomService.connected) {
-                    IntercomService.testToneFrames = 50 // 1 segundo
-                    Toast.makeText(this@MainActivity, "Bipe enviado: o outro deve ouvir no fone", Toast.LENGTH_SHORT).show()
-                } else {
-                    Toast.makeText(this@MainActivity, "Conecte os celulares primeiro", Toast.LENGTH_SHORT).show()
-                }
-            }
-        }
-        column.addView(
-            testButton, column.indexOfChild(row) + 1,
-            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, (72 * density).toInt()).apply {
-                topMargin = (8 * density).toInt()
-            }
-        )
+        codeText = findViewById(R.id.codeText)
+        batteryButton = findViewById(R.id.btnBattery)
+        hostButton = findViewById(R.id.btnHost)
+        joinButton = findViewById(R.id.btnJoin)
 
-        findViewById<Button>(R.id.btnHost).setOnClickListener {
-            if (ready()) startIntercom(IntercomService.ACTION_HOST, null)
+        findViewById<Button>(R.id.btnTest).setOnClickListener {
+            if (IntercomService.connected) {
+                IntercomService.testToneFrames = 50 // 1 segundo
+                Toast.makeText(this, "Bipe enviado: o outro deve ouvir no fone", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "Conecte os celulares primeiro", Toast.LENGTH_SHORT).show()
+            }
         }
-        findViewById<Button>(R.id.btnJoin).setOnClickListener {
-            if (ready()) chooseDevice()
+
+        // Escolha do modo de conexão
+        val rbWifi = findViewById<RadioButton>(R.id.rbWifi)
+        val rbBt = findViewById<RadioButton>(R.id.rbBt)
+        if (Build.VERSION.SDK_INT < 29) {
+            rbWifi.isEnabled = false
+            rbWifi.text = "Wi-Fi Direct (precisa de Android 10+)"
+        }
+        if (mode == IntercomService.MODE_WIFI) rbWifi.isChecked = true else rbBt.isChecked = true
+        rbWifi.setOnCheckedChangeListener { _, checked ->
+            if (checked) { prefs.edit().putString("modo", IntercomService.MODE_WIFI).apply(); updateModeUi() }
+        }
+        rbBt.setOnCheckedChangeListener { _, checked ->
+            if (checked) { prefs.edit().putString("modo", IntercomService.MODE_BT).apply(); updateModeUi() }
+        }
+        updateModeUi()
+
+        batteryButton.setOnClickListener { askBatteryExemption() }
+
+        hostButton.setOnClickListener {
+            if (!ready()) return@setOnClickListener
+            if (mode == IntercomService.MODE_WIFI) startIntercom(IntercomService.ACTION_HOST, null, myCode)
+            else startIntercom(IntercomService.ACTION_HOST, null, null)
+        }
+        joinButton.setOnClickListener {
+            if (!ready()) return@setOnClickListener
+            if (mode == IntercomService.MODE_WIFI) askCodeAndJoin() else chooseDevice()
         }
         findViewById<Button>(R.id.btnStop).setOnClickListener {
             startService(Intent(this, IntercomService::class.java).setAction(IntercomService.ACTION_STOP))
@@ -221,6 +258,71 @@ class MainActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(ticker)
+        updateBatteryUi()
+    }
+
+    // ---------------------------------------------------------------- modo, código e bateria
+
+    private fun updateModeUi() {
+        if (mode == IntercomService.MODE_WIFI) {
+            codeText.text = "Seu código de piloto: ${IntercomService.formatCode(myCode)}\n" +
+                "Wi-Fi ligado nos dois (não precisa de internet nem roteador)."
+            hostButton.text = "PILOTO: AGUARDAR"
+            joinButton.text = "GARUPA: CONECTAR COM CÓDIGO"
+        } else {
+            codeText.text = "Modo Bluetooth: pareie os dois celulares nas configurações do Bluetooth."
+            hostButton.text = "AGUARDAR CONEXÃO"
+            joinButton.text = "CONECTAR AO OUTRO CELULAR"
+        }
+    }
+
+    private fun askCodeAndJoin() {
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_NUMBER
+            filters = arrayOf(InputFilter.LengthFilter(6))
+            hint = "6 dígitos"
+            textSize = 28f
+            setText(prefs.getString("codigoPiloto", ""))
+            setSelection(text.length)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Código do piloto")
+            .setMessage("Digite o código que aparece no celular do piloto (só na primeira vez).")
+            .setView(input)
+            .setPositiveButton("Conectar") { _, _ ->
+                val code = input.text.toString().filter { it.isDigit() }
+                if (code.length != 6) {
+                    Toast.makeText(this, "O código tem 6 dígitos", Toast.LENGTH_LONG).show()
+                } else {
+                    prefs.edit().putString("codigoPiloto", code).apply()
+                    startIntercom(IntercomService.ACTION_JOIN, null, code)
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun isBatteryExempt(): Boolean =
+        getSystemService(PowerManager::class.java)?.isIgnoringBatteryOptimizations(packageName) == true
+
+    private fun updateBatteryUi() {
+        batteryButton.text = if (isBatteryExempt()) "✅ Otimização de bateria desligada"
+        else "⚠ Otimização de bateria LIGADA: toque para desligar"
+    }
+
+    @SuppressLint("BatteryLife")
+    private fun askBatteryExemption() {
+        if (isBatteryExempt()) {
+            Toast.makeText(this, "Já está desligada", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            startActivity(
+                Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))
+            )
+        } catch (e: Exception) {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        }
     }
 
     override fun onPause() {
@@ -262,7 +364,7 @@ class MainActivity : Activity() {
                 "\nMic: ${IntercomService.micSource}  ·  " +
                     (if (receiving) "🔊 Recebendo voz do outro" else "Sem som chegando do outro") +
                     "\n⏱ Atraso estimado: ~${IntercomService.rttMs / 2 + IntercomService.playbackDelayMs + 60} ms" +
-                    "  (BT ida+volta ${IntercomService.rttMs} ms · descartes ${IntercomService.droppedFrames})"
+                    "  (ida+volta ${IntercomService.rttMs} ms · descartes ${IntercomService.droppedFrames})"
             } else ""
         muteButton.text = if (IntercomService.micMuted) "TIRAR DO MUDO" else "MUDO"
     }
@@ -272,7 +374,12 @@ class MainActivity : Activity() {
     private fun neededPermissions(): List<String> {
         val list = mutableListOf(Manifest.permission.RECORD_AUDIO)
         if (Build.VERSION.SDK_INT >= 31) list += Manifest.permission.BLUETOOTH_CONNECT
-        if (Build.VERSION.SDK_INT >= 33) list += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 33) {
+            list += Manifest.permission.POST_NOTIFICATIONS
+            list += Manifest.permission.NEARBY_WIFI_DEVICES // Wi-Fi Direct (Android 13+)
+        } else if (Build.VERSION.SDK_INT >= 29) {
+            list += Manifest.permission.ACCESS_FINE_LOCATION // Wi-Fi Direct (Android 10 a 12)
+        }
         return list
     }
 
@@ -287,9 +394,18 @@ class MainActivity : Activity() {
     private fun ready(): Boolean {
         val missing = missingPermissions().filter { it != Manifest.permission.POST_NOTIFICATIONS }
         if (missing.isNotEmpty()) {
-            Toast.makeText(this, "Libere Bluetooth e microfone para o app funcionar", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Libere microfone e dispositivos por perto para o app funcionar", Toast.LENGTH_LONG).show()
             askPermissions()
             return false
+        }
+        if (mode == IntercomService.MODE_WIFI) {
+            val wifi = applicationContext.getSystemService(WifiManager::class.java)
+            if (wifi != null && !wifi.isWifiEnabled) {
+                Toast.makeText(this, "Ligue o Wi-Fi (não precisa conectar em nenhuma rede)", Toast.LENGTH_LONG).show()
+                if (Build.VERSION.SDK_INT >= 29) startActivity(Intent(Settings.Panel.ACTION_WIFI))
+                return false
+            }
+            return true
         }
         val a = adapter
         if (a == null) {
@@ -328,14 +444,16 @@ class MainActivity : Activity() {
             .setItems(names.toTypedArray()) { _, i ->
                 val address = sorted[i].address
                 prefs.edit().putString("ultimo", address).apply()
-                startIntercom(IntercomService.ACTION_JOIN, address)
+                startIntercom(IntercomService.ACTION_JOIN, address, null)
             }
             .show()
     }
 
-    private fun startIntercom(action: String, address: String?) {
+    private fun startIntercom(action: String, address: String?, code: String?) {
         val i = Intent(this, IntercomService::class.java).setAction(action)
+        i.putExtra(IntercomService.EXTRA_MODE, mode)
         if (address != null) i.putExtra(IntercomService.EXTRA_ADDRESS, address)
+        if (code != null) i.putExtra(IntercomService.EXTRA_CODE, code)
         startForegroundService(i)
     }
 }
