@@ -13,6 +13,7 @@ import android.bluetooth.BluetoothSocket
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.net.wifi.p2p.WifiP2pConfig
 import android.net.wifi.p2p.WifiP2pManager
 import android.media.AudioAttributes
@@ -90,13 +91,15 @@ class IntercomService : Service() {
         private const val TYPE_PING = 3          // mede o tempo de ida e volta pelo Bluetooth
         private const val TYPE_PONG = 4
         private const val MAX_QUEUE = 3          // ~60 ms: acima disso descarta para não acumular atraso
-        private const val MAX_RTT_MS = 250       // se o Bluetooth atrasar mais que isso, para de empilhar áudio
+        // Só descarta áudio se a ida e volta passar disso (engasgo sério). Antes era 250 ms,
+        // o que derrubava todo o áudio no Wi-Fi Direct quando ele entrava em economia de energia.
+        private const val MAX_RTT_MS = 900
         private const val GATE_HANG_FRAMES = 30  // mantém aberto ~600 ms depois que você para de falar
         private const val CHANNEL_ID = "intercom"
 
         // Estado lido pela tela (MainActivity)
         /** Número da versão: aparece no topo do app. */
-        const val VERSION = "2.0"
+        const val VERSION = "2.0.3"
 
         @Volatile var status: String = "Desligado (versão $VERSION)"
             private set
@@ -130,6 +133,9 @@ class IntercomService : Service() {
         // Diagnóstico
         @Volatile var micSource = "-"
             private set
+        /** Por onde o som está saindo de verdade agora (fone, alto-falante...). */
+        @Volatile var audioRoute = "-"
+            private set
         @Volatile var receivedFrames = 0L
             private set
         /** Tempo de ida e volta pelo Bluetooth (ms). */
@@ -146,6 +152,7 @@ class IntercomService : Service() {
     private lateinit var audioManager: AudioManager
     private var adapter: BluetoothAdapter? = null
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var tone: ToneGenerator? = null
 
     @Volatile private var serverSockets: List<BluetoothServerSocket> = emptyList()
@@ -206,6 +213,21 @@ class IntercomService : Service() {
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "motocomm:intercom")
             .apply { acquire() }
         tone = try { ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70) } catch (e: Exception) { null }
+        if (mode == MODE_WIFI) {
+            // Tira o Wi-Fi da economia de energia enquanto conversa (menos atraso e menos engasgo)
+            wifiLock = try {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                @Suppress("DEPRECATION")
+                val lockMode = if (Build.VERSION.SDK_INT >= 29) WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                else WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                wm.createWifiLock(lockMode, "motocomm:wifi").apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+            } catch (e: Exception) {
+                null
+            }
+        }
 
         val t = thread(start = false, name = "conexao") {
             while (alive()) {
@@ -271,9 +293,12 @@ class IntercomService : Service() {
         tone = null
         wakeLock?.let { if (it.isHeld) it.release() }
         wakeLock = null
+        try { wifiLock?.let { if (it.isHeld) it.release() } } catch (_: Exception) {}
+        wifiLock = null
         connected = false
         transmitting = false
         micLevel = 0
+        audioRoute = "-"
         setStatus("Desligado (versão $VERSION)")
     }
 
@@ -516,8 +541,8 @@ class IntercomService : Service() {
         val headset = routeAudioToHeadset()
         setStatus(
             "Conectado com $peerName" +
-                if (headset) "\n🎧 Áudio no fone (${currentRouteName()})"
-                else "\n⚠ Fone não encontrado: usando o alto-falante\nDisponíveis: ${availableRouteNames()}"
+                if (headset) "\n🎧 Áudio no fone"
+                else "\n⚠ Fone não respondeu: usando o alto-falante\nDisponíveis: ${availableRouteNames()}"
         )
         beep(true)
 
@@ -528,16 +553,27 @@ class IntercomService : Service() {
         val queue = ArrayBlockingQueue<ShortArray>(MAX_QUEUE + 4)
         val mic = thread(name = "microfone") { micLoop(out, myRate, active) }
         val player = thread(name = "alto-falante") { playLoop(queue, peerRate, active) }
-        if (!headset) {
-            // Continua tentando achar o fone (ex.: fone ligado depois da conexão)
-            thread(name = "procura-fone") {
-                while (running && active.get()) {
-                    sleep(5000)
-                    if (!running || !active.get()) break
-                    if (routeAudioToHeadset()) {
-                        setStatus("Conectado com $peerName\n🎧 Áudio no fone (${currentRouteName()})")
-                        break
+        // Vigia o fone a conversa inteira: se o som sair do fone (ou o fone chegar depois),
+        // tenta colocar de volta no fone sozinho.
+        thread(name = "vigia-fone") {
+            var onHeadset = headset
+            while (running && active.get()) {
+                sleep(3000)
+                if (!running || !active.get()) break
+                updateRouteName()
+                val now = isOnHeadset()
+                if (!now && headsetPresent()) {
+                    val ok = routeAudioToHeadset()
+                    if (ok != onHeadset) {
+                        onHeadset = ok
+                        setStatus(
+                            "Conectado com $peerName" +
+                                if (ok) "\n🎧 Áudio no fone" else "\n⚠ Fone não respondeu: usando o alto-falante"
+                        )
                     }
+                } else if (now != onHeadset) {
+                    onHeadset = now
+                    setStatus("Conectado com $peerName" + if (now) "\n🎧 Áudio no fone" else "\n⚠ Usando o alto-falante")
                 }
             }
         }
@@ -780,7 +816,10 @@ class IntercomService : Service() {
             .build()
         val eq = Equalizer(rate)
         var written = 0L
-        val maxPending = frame * 4 // no máximo ~80 ms esperando no alto-falante
+        // Limite de som esperando para tocar. PRECISA ser maior que o reservatório do próprio
+        // celular: alguns (ex.: Samsung) só começam a tocar quando ele enche. Se o limite fosse
+        // menor, o app descartava tudo antes de encher e o celular ficava mudo (erro da 1.6 a 2.0.2).
+        val maxPending = max(frame * 6, track.bufferSizeInFrames + frame * 2)
         try {
             track.play()
             while (running && active.get()) {
@@ -816,6 +855,35 @@ class IntercomService : Service() {
      * Tenta por alguns segundos, porque o fone demora a aparecer depois que o modo ligação liga.
      * Se não achar o fone, usa o ALTO-FALANTE do celular (para pelo menos dar para ouvir no teste).
      */
+    /** O som está MESMO no fone agora? (confere com o sistema, não confia só no pedido) */
+    private fun isOnHeadset(): Boolean = try {
+        if (Build.VERSION.SDK_INT >= 31) {
+            audioManager.communicationDevice?.type?.let { isHeadsetType(it) } == true
+        } else {
+            @Suppress("DEPRECATION")
+            audioManager.isBluetoothScoOn
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    /** Existe algum fone Bluetooth ligado no celular (mesmo que só para mídia)? */
+    private fun headsetPresent(): Boolean = try {
+        audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any {
+            isHeadsetType(it.type) || it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP
+        }
+    } catch (_: Exception) {
+        false
+    }
+
+    private fun updateRouteName() {
+        audioRoute = currentRouteName()
+    }
+
+    /**
+     * Manda microfone e som para o fone Bluetooth (modo ligação) e CONFIRMA que ficou lá.
+     * Se não conseguir, usa o ALTO-FALANTE (e não o auricular, que é baixo demais).
+     */
     private fun routeAudioToHeadset(): Boolean {
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         // Volume de ligação em ~80%, para não ficar baixo demais
@@ -826,18 +894,31 @@ class IntercomService : Service() {
                 audioManager.setStreamVolume(AudioManager.STREAM_VOICE_CALL, target, 0)
             }
         } catch (_: Exception) {}
+
         if (Build.VERSION.SDK_INT >= 31) {
-            repeat(10) {
+            // Plano A: pede o fone ao sistema e espera até 2 s para confirmar
+            repeat(6) {
                 val device = audioManager.availableCommunicationDevices.firstOrNull { isHeadsetType(it.type) }
-                if (device != null && audioManager.setCommunicationDevice(device)) return true
+                if (device != null && audioManager.setCommunicationDevice(device)) {
+                    repeat(10) {
+                        if (isOnHeadset()) { updateRouteName(); return true }
+                        sleep(200)
+                    }
+                }
                 sleep(300)
             }
-            // Plano B: jeito antigo de ligar o áudio de ligação no fone
+            // Plano B: jeito antigo de abrir o canal de ligação no fone
+            try { audioManager.clearCommunicationDevice() } catch (_: Exception) {}
             @Suppress("DEPRECATION")
             run { audioManager.startBluetoothSco() }
-            sleep(2000)
-            if (audioManager.communicationDevice?.type?.let { isHeadsetType(it) } == true) return true
+            repeat(15) {
+                if (isOnHeadset()) { updateRouteName(); return true }
+                sleep(200)
+            }
+            @Suppress("DEPRECATION")
+            run { audioManager.stopBluetoothSco() }
             useSpeaker()
+            updateRouteName()
             return false
         } else {
             @Suppress("DEPRECATION")
@@ -848,15 +929,15 @@ class IntercomService : Service() {
                 var waited = 0
                 while (!audioManager.isBluetoothScoOn && waited < 3000) { sleep(300); waited += 300 }
             }
-            sleep(1000)
-            val hasHeadset = audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS).any { isHeadsetType(it.type) }
-            if (!hasHeadset) useSpeaker()
-            return hasHeadset
+            val ok = isOnHeadset()
+            if (!ok) useSpeaker()
+            updateRouteName()
+            return ok
         }
     }
 
     private fun typeName(type: Int) = when (type) {
-        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "auricular"
+        AudioDeviceInfo.TYPE_BUILTIN_EARPIECE -> "auricular do celular"
         AudioDeviceInfo.TYPE_BUILTIN_SPEAKER -> "alto-falante"
         AudioDeviceInfo.TYPE_BLUETOOTH_SCO -> "fone BT (chamada)"
         AudioDeviceInfo.TYPE_BLUETOOTH_A2DP -> "fone BT (só mídia)"
@@ -866,9 +947,19 @@ class IntercomService : Service() {
         else -> "tipo $type"
     }
 
-    private fun currentRouteName(): String =
+    private fun currentRouteName(): String = try {
         if (Build.VERSION.SDK_INT >= 31) audioManager.communicationDevice?.let { typeName(it.type) } ?: "?"
-        else "fone BT"
+        else {
+            @Suppress("DEPRECATION")
+            when {
+                audioManager.isBluetoothScoOn -> "fone BT (chamada)"
+                audioManager.isSpeakerphoneOn -> "alto-falante"
+                else -> "auricular do celular"
+            }
+        }
+    } catch (_: Exception) {
+        "?"
+    }
 
     /** Lista o que o celular oferece, para diagnosticar quando o fone não aparece. */
     private fun availableRouteNames(): String = try {

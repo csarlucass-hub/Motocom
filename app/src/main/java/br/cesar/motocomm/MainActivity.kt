@@ -361,6 +361,7 @@ class MainActivity : Activity() {
             else -> "Silêncio (filtro fechado)"
         } + "   [voz ${IntercomService.micLevel} / filtro ${IntercomService.gateThreshold}]" +
             if (IntercomService.connected) {
+                "\n🔈 Som saindo por: ${IntercomService.audioRoute}" +
                 "\nMic: ${IntercomService.micSource}  ·  " +
                     (if (receiving) "🔊 Recebendo voz do outro" else "Sem som chegando do outro") +
                     "\n⏱ Atraso estimado: ~${IntercomService.rttMs / 2 + IntercomService.playbackDelayMs + 60} ms" +
